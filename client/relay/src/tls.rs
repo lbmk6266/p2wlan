@@ -159,6 +159,29 @@ pub fn build_tls_connector(ca_cert_path: Option<&PathBuf>) -> Result<TlsConnecto
 pub(crate) fn build_client_tls(
     ca_cert_path: Option<&PathBuf>,
 ) -> Result<rustls::ClientConfig, RelayError> {
+    let root_store = build_root_store(ca_cert_path)?;
+
+    // Configure TLS 1.3 only. Do not rely on rustls defaults here: dev/test
+    // feature unification can make TLS 1.2 available, but relay A2 requires
+    // TLS 1.3-only transport semantics.
+    Ok(
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    )
+}
+
+/// Build the relay trust anchors from the system store, the builtin webpki
+/// roots and an optional operator-supplied CA bundle.
+///
+/// The builtin roots are always merged in: on Android the application sandbox
+/// cannot read `/system/etc/security/cacerts`, so `rustls-native-certs` returns
+/// an empty set and relay TLS used to fail with `UnknownIssuer` while the
+/// control-plane WebSocket (which uses the builtin roots) accepted the very
+/// same certificate.
+pub(crate) fn build_root_store(
+    ca_cert_path: Option<&PathBuf>,
+) -> Result<rustls::RootCertStore, RelayError> {
     let mut root_store = rustls::RootCertStore::empty();
 
     // Load system root certificates
@@ -178,6 +201,13 @@ pub(crate) fn build_client_tls(
         }
     }
     debug!("Loaded {loaded_count} system root certificates");
+
+    let builtin_roots = webpki_roots::TLS_SERVER_ROOTS.len();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    debug!(
+        "Added {builtin_roots} builtin webpki root certificates (total {total})",
+        total = root_store.len()
+    );
 
     // Load additional CA certificates if specified
     if let Some(ca_path) = ca_cert_path {
@@ -204,14 +234,7 @@ pub(crate) fn build_client_tls(
         );
     }
 
-    // Configure TLS 1.3 only. Do not rely on rustls defaults here: dev/test
-    // feature unification can make TLS 1.2 available, but relay A2 requires
-    // TLS 1.3-only transport semantics.
-    Ok(
-        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_root_certificates(root_store)
-            .with_no_client_auth(),
-    )
+    Ok(root_store)
 }
 
 /// Perform a TLS handshake on an already-connected TCP stream.
@@ -279,6 +302,27 @@ pub fn load_tls_server_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_store_always_contains_builtin_roots() {
+        // Android cannot read the system CA store, so the builtin webpki roots
+        // are the only trust anchors left. Dropping them turns every relay
+        // handshake into UnknownIssuer while the control plane still works.
+        let store = build_root_store(None).expect("root store");
+        assert!(
+            store.len() >= webpki_roots::TLS_SERVER_ROOTS.len(),
+            "root store {} < builtin {}",
+            store.len(),
+            webpki_roots::TLS_SERVER_ROOTS.len()
+        );
+        assert!(!store.is_empty());
+    }
+
+    #[test]
+    fn client_tls_builds_without_system_roots() {
+        let config = build_client_tls(None).expect("client tls");
+        assert_eq!(config.alpn_protocols.len(), 0);
+    }
 
     #[test]
     fn test_parse_tls_endpoint() {
