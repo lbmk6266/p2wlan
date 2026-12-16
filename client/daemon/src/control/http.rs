@@ -59,6 +59,76 @@ include!("http/peers.rs");
 include!("proxy.rs");
 
 #[cfg(test)]
+mod control_plane_busy_tests {
+    use super::*;
+
+    #[test]
+    fn shed_verdicts_become_typed_busy_errors() {
+        let busy = control_plane_busy_error(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            Some("registration_session_device_busy"),
+            Some("2"),
+            "registration session temporarily unavailable",
+        )
+        .expect("a shed verdict must be typed");
+        match busy {
+            DaemonError::ControlPlaneBusy {
+                retry_after_ms,
+                detail,
+            } => {
+                assert_eq!(retry_after_ms, 2_000);
+                assert!(detail.contains("registration session"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(matches!(
+            control_plane_busy_error(
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                Some("signal_queue_limit"),
+                None,
+                "queue full",
+            ),
+            Some(DaemonError::ControlPlaneBusy {
+                retry_after_ms: CONTROL_PLANE_BUSY_DEFAULT_MS,
+                ..
+            })
+        ));
+        // An absurd advertisement stays bounded so one stale header cannot
+        // silence this device's signaling.
+        assert!(matches!(
+            control_plane_busy_error(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                Some("registration_session_capacity"),
+                Some("9999"),
+                "",
+            ),
+            Some(DaemonError::ControlPlaneBusy {
+                retry_after_ms: CONTROL_PLANE_BUSY_MAX_MS,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn unrelated_failures_keep_their_existing_retry_policy() {
+        assert!(control_plane_busy_error(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            None,
+            "boom",
+        )
+        .is_none());
+        assert!(control_plane_busy_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            Some("unsupported_signal_protocol_version"),
+            None,
+            "bad request",
+        )
+        .is_none());
+    }
+}
+
+#[cfg(test)]
 mod signal_send_timeout_tests {
     use super::*;
 

@@ -431,6 +431,10 @@ async fn run_candidate_offer_worker(
             if attempt < prepaid_attempts
                 && !is_permanent_auth_error(&error.to_string())
                 && !is_registration_conflict_error(&error.to_string())
+                // A shed answer from the control plane is conclusive for this
+                // phase: retrying inside the same window would add requests to
+                // the queue that rejected this device.
+                && !matches!(error, DaemonError::ControlPlaneBusy { .. })
                 && Instant::now() < deadline
                 && !response_tx.is_closed()
                 && fresh_ownership.as_ref().is_none_or(|owner| !owner.is_cancelled())
@@ -883,7 +887,13 @@ async fn send_critical_signal<T>(
                     // same stale proof only burns the handshake window while
                     // the ordinary lifecycle is already shutting this daemon
                     // down on its next control poll.
-                    && !is_registration_conflict_error(&error.to_string()) =>
+                    && !is_registration_conflict_error(&error.to_string())
+                    // The control server is already shedding this exact
+                    // device. Re-sending the same immutable body inside the
+                    // same handshake window only grows the queue that produced
+                    // the rejection, so the next attempt belongs to the
+                    // handshake's own bounded retry cadence, not to this lane.
+                    && !matches!(error, DaemonError::ControlPlaneBusy { .. }) =>
             {
                 warn!(
                     "Critical {signal_type} to {to_node_id} failed on attempt {}; retrying: {error}",

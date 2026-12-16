@@ -225,11 +225,25 @@ func registerDeviceControlRoutes(mux *http.ServeMux, authService *auth.Service, 
 	deviceSessionAuth := func(next http.HandlerFunc) http.HandlerFunc {
 		return deviceAuth(deviceSession(next))
 	}
+	// deviceFenceOnly keeps the registration-sequence proof without the
+	// serialized per-device session lock.  Only actions that read state and
+	// never commit under the fence may use it.
+	deviceFenceOnly := func(next http.HandlerFunc) http.HandlerFunc {
+		return deviceAuth(auth.RequireCurrentDeviceRegistrationSession(db)(next))
+	}
 	mux.HandleFunc("DELETE /api/v1/devices/credential", deviceSessionAuth(apiServer.RevokeCurrentDeviceCredential))
 
 	// Relay tickets are rate limited per authenticated device inside the handler.
 	// A shared NAT must not collapse independent devices into one five-ticket quota.
-	mux.HandleFunc("POST /api/v1/relay/tickets", deviceSessionAuth(apiServer.CreateRelayTicket))
+	//
+	// Ticket issuance is the one control action that must survive a saturated
+	// registration session.  A device that cannot fetch a ticket cannot keep its
+	// relayed path alive, so queueing ticket requests behind the session lock
+	// turned a signaling flood from one device into a whole-fleet loss of both
+	// direct and relayed connectivity.  The handler only reads the device and
+	// its forwarding scope and signs a short-lived token, so the sequence fence
+	// alone still rejects a superseded daemon without waiting for the lock.
+	mux.HandleFunc("POST /api/v1/relay/tickets", deviceFenceOnly(apiServer.CreateRelayTicket))
 	mux.HandleFunc("GET /api/v1/relay/revocations", apiServer.RelayRevocations)
 
 	// Backward-compat: endpoint update accepts user JWT (anyAuth).

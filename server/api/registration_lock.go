@@ -12,9 +12,16 @@ const (
 	maxRegistrationSessionWait  = 5 * time.Second
 )
 
+// maxRegistrationSessionRefsPerDevice bounds how many of one device's control
+// requests may hold or wait for its session lock.  The global bound alone let a
+// single storming device fill every slot, so healthy devices were rejected too;
+// a flood must only ever degrade its own sender.
+const maxRegistrationSessionRefsPerDevice = 8
+
 var (
 	errRegistrationSessionCapacity    = errors.New("registration session capacity exhausted")
 	errRegistrationSessionWaitTimeout = errors.New("registration session lock wait timed out")
+	errRegistrationSessionDeviceBusy  = errors.New("registration session busy for this device")
 )
 
 type registrationSessionLocker interface {
@@ -27,8 +34,10 @@ type registrationSessionLock struct {
 }
 
 // Entries exist only while an action holds or waits for its device's lock.
-// One global admission bound includes waiters; canceled requests release their
-// reference without running a control action after their caller has gone away.
+// One global admission bound includes waiters, and one per-device bound keeps a
+// single device's backlog from consuming that global budget; canceled requests
+// release their reference without running a control action after their caller
+// has gone away.
 type deviceRegistrationSessionLocks struct {
 	mu    sync.Mutex
 	locks map[string]*registrationSessionLock
@@ -61,6 +70,13 @@ func (locks *deviceRegistrationSessionLocks) LockContext(ctx context.Context, de
 		return nil, errRegistrationSessionCapacity
 	}
 	entry := locks.locks[deviceID]
+	if entry != nil && entry.refs >= maxRegistrationSessionRefsPerDevice {
+		// Reject this device immediately instead of making it wait: waiting
+		// would keep consuming the global admission budget that healthy devices
+		// need, which is exactly how one sender's flood reached the whole fleet.
+		locks.mu.Unlock()
+		return nil, errRegistrationSessionDeviceBusy
+	}
 	if entry == nil {
 		entry = &registrationSessionLock{token: make(chan struct{}, 1)}
 		entry.token <- struct{}{}

@@ -163,6 +163,8 @@ func (s *Server) lockDeviceRegistrationSession(w http.ResponseWriter, r *http.Re
 			code = "registration_session_wait_timeout"
 		case errors.Is(err, errRegistrationSessionCapacity):
 			code = "registration_session_capacity"
+		case errors.Is(err, errRegistrationSessionDeviceBusy):
+			code = "registration_session_device_busy"
 		}
 		w.Header().Set("Retry-After", "2")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{

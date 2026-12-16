@@ -6,9 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/yhan-sun/p2wlan/server/auth"
 )
 
 func TestRegistrationLockWaitHasDeadlineWithoutCallerCancellation(t *testing.T) {
@@ -105,6 +109,7 @@ func TestRegistrationLockFailureResponseDistinguishesTimeoutAndCapacity(t *testi
 	}{
 		{"wait_timeout", errRegistrationSessionWaitTimeout, "registration_session_wait_timeout"},
 		{"capacity", errRegistrationSessionCapacity, "registration_session_capacity"},
+		{"device_busy", errRegistrationSessionDeviceBusy, "registration_session_device_busy"},
 		{"unavailable", errors.New("lock provider failed"), "registration_session_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,3 +145,51 @@ func TestRegistrationLockCanceledRequestDoesNotWriteFailureResponse(t *testing.T
 		t.Fatal("canceled request wrote a late response")
 	}
 }
+
+// A relayed path is the last line of defense for two devices behind symmetric
+// NAT.  Ticket issuance must therefore keep working while its own device's
+// registration session is saturated, which is the production composition used
+// by registerDeviceControlRoutes (credential + sequence fence, no session
+// queue).
+func TestRelayTicketIssuanceIgnoresItsOwnersSaturatedSessionQueue(t *testing.T) {
+	f := newRegistrationSessionFixture(t)
+	locks := newRegistrationSessionLocks()
+	f.server.registrationSessionLocks = locks
+	holderUnlock, err := locks.LockContext(context.Background(), f.device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holderUnlock()
+	var waiters sync.WaitGroup
+	for queued := 1; queued < maxRegistrationSessionRefsPerDevice; queued++ {
+		waiters.Go(func() {
+			unlock, err := locks.LockContext(context.Background(), f.device.ID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			unlock()
+		})
+	}
+	awaitRegistrationQueueFull(t, locks, f.device.ID)
+
+	ticket := func(handler http.HandlerFunc) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler(w, sessionRequest(f, http.MethodPost, "/api/v1/relay/tickets", `{}`))
+		return w
+	}
+	fenceOnly := ticket(auth.RequireDeviceAuth(f.db)(
+		auth.RequireCurrentDeviceRegistrationSession(f.db)(f.server.CreateRelayTicket)))
+	if strings.Contains(fenceOnly.Body.String(), "registration_session") {
+		t.Fatalf("ticket issuance queued behind a saturated session lock: HTTP %d %s", fenceOnly.Code, fenceOnly.Body.String())
+	}
+	serialized := ticket(f.deviceSession(f.server.CreateRelayTicket))
+	if serialized.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(serialized.Body.String(), "registration_session_device_busy") {
+		t.Fatalf("serialized ticket route served a saturated queue: HTTP %d %s", serialized.Code, serialized.Body.String())
+	}
+
+	holderUnlock()
+	waiters.Wait()
+}
+

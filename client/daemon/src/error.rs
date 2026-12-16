@@ -103,6 +103,18 @@ pub enum DaemonError {
     #[error("control plane error: {0}")]
     ControlPlane(String),
 
+    /// The control plane is shedding this device's own traffic.
+    ///
+    /// The server answers with its registration-session or signal-queue budget
+    /// verdict (`registration_session_*`, `signal_queue_limit`) plus
+    /// `Retry-After`.  This is a typed error because the retry policy must
+    /// branch on it: another attempt inside the same handshake phase only adds
+    /// load to the queue that already rejected this device.
+    #[error(
+        "control plane busy reason_code=control_plane_busy retry_after_ms={retry_after_ms}: {detail}"
+    )]
+    ControlPlaneBusy { retry_after_ms: u64, detail: String },
+
     /// A bounded local diagnostic/cache resource cannot admit another key.
     #[error("resource capacity exceeded: {resource} limit={limit}")]
     ResourceLimit {
@@ -240,6 +252,17 @@ mod tests {
         assert!(is_retryable_control_error(500));
         assert!(is_retryable_control_error(502));
         assert!(is_retryable_control_error(503));
+    }
+
+    #[test]
+    fn control_plane_busy_reports_its_retry_hint() {
+        let error = DaemonError::ControlPlaneBusy {
+            retry_after_ms: 2_000,
+            detail: "registration session temporarily unavailable".into(),
+        };
+        let text = error.to_string();
+        assert!(text.contains("reason_code=control_plane_busy"));
+        assert!(text.contains("retry_after_ms=2000"));
     }
 
     #[test]

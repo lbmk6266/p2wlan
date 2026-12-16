@@ -125,7 +125,21 @@ pub(super) async fn send_prepared_signal(
 
     if !res.status().is_success() {
         let status = res.status();
+        // Read the server's shed verdict before the body consumes the response.
+        let retry_after = res
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let (detail, error_code, current_seq) = control_error_detail(res).await;
+        if let Some(error) = control_plane_busy_error(
+            status,
+            error_code.as_deref(),
+            retry_after.as_deref(),
+            &detail,
+        ) {
+            return Err(error);
+        }
         if let Some(error) = registration_conflict_error(status, error_code, current_seq, &detail) {
             return Err(error);
         }
@@ -183,6 +197,46 @@ pub(super) async fn send_prepared_signal(
     }
 
     Ok(())
+}
+
+/// Wait used when a shed response carries no usable `Retry-After`.
+const CONTROL_PLANE_BUSY_DEFAULT_MS: u64 = 2_000;
+/// Upper bound on a server-advertised busy window, so one stale header can
+/// never silence this device's signaling for long.
+const CONTROL_PLANE_BUSY_MAX_MS: u64 = 30_000;
+
+/// Translate the control server's own admission verdict into a typed busy error.
+///
+/// A saturated registration session or a full signal queue means this exact
+/// device is over budget: the server already rejected the request, so retrying
+/// a few milliseconds later cannot succeed and only adds another request to the
+/// queue that caused the rejection.  The caller's own retry cadence, bounded by
+/// its phase deadline, decides when to try again; `Retry-After` keeps that
+/// cadence honest instead of letting each daemon invent its own interval.
+fn control_plane_busy_error(
+    status: reqwest::StatusCode,
+    error_code: Option<&str>,
+    retry_after: Option<&str>,
+    detail: &str,
+) -> Option<DaemonError> {
+    let saturated = matches!(
+        error_code,
+        Some(code) if code.starts_with("registration_session_") || code == "signal_queue_limit"
+    );
+    if !saturated && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let retry_after_ms = retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(CONTROL_PLANE_BUSY_DEFAULT_MS, |seconds| {
+            seconds
+                .saturating_mul(1_000)
+                .clamp(1_000, CONTROL_PLANE_BUSY_MAX_MS)
+        });
+    Some(DaemonError::ControlPlaneBusy {
+        retry_after_ms,
+        detail: detail.to_string(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
