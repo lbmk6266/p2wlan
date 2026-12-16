@@ -360,6 +360,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      # subosito/flutter-action 的 setup.sh 依赖 unzip，而当前 windows-latest
+      # 镜像已不再自带该命令，会在解压 Flutter 缓存时以 exit 127 失败。
+      - name: Ensure unzip is available
+        shell: pwsh
+        run: |
+          if (Get-Command unzip -ErrorAction SilentlyContinue) { exit 0 }
+          choco install unzip --no-progress -y
+          "$env:ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
