@@ -26,6 +26,7 @@ import (
 	"github.com/yhan-sun/p2wlan/server/api"
 	"github.com/yhan-sun/p2wlan/server/auth"
 	"github.com/yhan-sun/p2wlan/server/database"
+	"github.com/yhan-sun/p2wlan/server/download"
 	"github.com/yhan-sun/p2wlan/server/signaling"
 )
 
@@ -108,6 +109,18 @@ func main() {
 	apiServer.RegisterRoomRoutes(mux)
 	if adminServer.Enabled() {
 		log.Println("Admin console enabled at /admin/")
+	}
+
+	// Public download page. It stays disabled unless an operator points the
+	// server at a published artifact directory, so an unconfigured control
+	// plane never advertises files it does not have.
+	if downloadDir := strings.TrimSpace(os.Getenv("CONTROL_DOWNLOAD_DIR")); downloadDir != "" {
+		downloadServer, err := download.New(downloadDir, os.Getenv("CONTROL_PUBLIC_BASE_URL"))
+		if err != nil {
+			log.Fatalf("Invalid download page configuration: %v", err)
+		}
+		downloadServer.RegisterRoutes(mux)
+		log.Printf("Download page enabled at /download/ (dir=%s)", downloadServer.Dir())
 	}
 
 	// Public / auth-free routes
