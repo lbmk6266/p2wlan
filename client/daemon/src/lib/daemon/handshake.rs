@@ -683,3 +683,41 @@ include!("handshake/candidates.rs");
 include!("handshake/offer.rs");
 include!("handshake/answer.rs");
 include!("handshake/identity.rs");
+
+#[cfg(test)]
+mod initiate_admission_tests {
+    use super::initiator_blocked_by_existing_session;
+
+    #[test]
+    fn live_active_session_suppresses_a_fresh_initiation() {
+        assert_eq!(
+            initiator_blocked_by_existing_session(true, false, false),
+            Some("active_session_present")
+        );
+    }
+
+    #[test]
+    fn pending_responder_session_suppresses_a_fresh_initiation() {
+        assert_eq!(
+            initiator_blocked_by_existing_session(true, false, true),
+            Some("pending_responder_present")
+        );
+        assert_eq!(
+            initiator_blocked_by_existing_session(false, false, true),
+            Some("pending_responder_present")
+        );
+    }
+
+    /// An expired active session cannot authenticate a business packet, so it
+    /// must not suppress its own replacement. Discarding the reserved initiator
+    /// here was the livelock that left a validated direct path with no usable
+    /// WireGuard session behind it.
+    #[test]
+    fn expired_active_session_allows_a_replacement_handshake() {
+        assert_eq!(initiator_blocked_by_existing_session(true, true, false), None);
+        assert_eq!(
+            initiator_blocked_by_existing_session(false, false, false),
+            None
+        );
+    }
+}

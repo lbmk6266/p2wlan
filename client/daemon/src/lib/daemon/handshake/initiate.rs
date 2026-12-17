@@ -24,7 +24,55 @@ impl EventInitiatorReservationOutcome {
     }
 }
 
+/// Decide whether an existing per-peer session must suppress a fresh
+/// initiation.
+///
+/// An expired active session cannot authenticate a business packet, so it must
+/// never block its own replacement: the maintenance scan already asks for a
+/// rekey in that state, and discarding the reserved initiator here left the
+/// peer with a dead session and no way to publish a new handshake.
+fn initiator_blocked_by_existing_session(
+    has_active: bool,
+    expired: bool,
+    has_pending_responder: bool,
+) -> Option<&'static str> {
+    if has_pending_responder {
+        Some("pending_responder_present")
+    } else if has_active && !expired {
+        Some("active_session_present")
+    } else {
+        None
+    }
+}
+
 impl Daemon {
+    /// Record why a reserved initiator handshake stopped without publishing.
+    ///
+    /// Every admission path that discards an already reserved transaction must
+    /// leave a structured reason: a silent cancel is indistinguishable from a
+    /// lost wake, and the peer then keeps showing a validated direct path with
+    /// no WireGuard session behind it.
+    fn emit_initiator_handshake_aborted(
+        &self,
+        peer_id: &str,
+        reservation: &HandshakeStartReservation,
+        reason_code: &'static str,
+    ) {
+        self.timeline.emit(
+            "initiator_handshake_aborted",
+            None,
+            Some(reason_code),
+            Some(format!(
+                "peer={peer_id} owner={} owner_kind={} generation={} peer_session_generation={} retry={}",
+                reservation.owner,
+                reservation.owner_kind.as_str(),
+                reservation.network_generation,
+                reservation.peer_session_generation.value(),
+                reservation.retry_attempt,
+            )),
+        );
+    }
+
     /// Fast admission used by the serial control event loop before it puts
     /// potentially slow initiator work into its bounded work set.
     fn reserve_event_initiator_handshake(&self, peer_id: &str) -> EventInitiatorReservationOutcome {
@@ -233,6 +281,11 @@ impl Daemon {
                 .await;
         }
         if *reservation.cancellation.borrow() {
+            self.emit_initiator_handshake_aborted(
+                &peer_info.node_id,
+                reservation,
+                "reservation_cancelled",
+            );
             return Ok(None);
         }
 
@@ -247,6 +300,11 @@ impl Daemon {
                 reservation.peer_session_generation,
             )
         {
+            self.emit_initiator_handshake_aborted(
+                &peer_info.node_id,
+                reservation,
+                "lifecycle_changed",
+            );
             self.pending_handshakes
                 .lock()
                 .cancel_reservation_if_current(&peer_info.node_id, reservation.owner);
@@ -296,7 +354,12 @@ impl Daemon {
             // Every actor/control/candidate await below is owned by the exact
             // reservation, never by the mutation-turn lease.
             let status = self.transport.session_status(&peer_info.node_id).await;
-            if status.has_active || status.has_pending_responder {
+            if let Some(reason_code) = initiator_blocked_by_existing_session(
+                status.has_active,
+                status.expired,
+                status.has_pending_responder,
+            ) {
+                self.emit_initiator_handshake_aborted(&peer_id, reservation, reason_code);
                 self.pending_handshakes
                     .lock()
                     .cancel_reservation_if_current(&peer_info.node_id, reservation.owner);
@@ -322,6 +385,11 @@ impl Daemon {
                 }
             };
             if !local_is_designated_handshake_initiator(&identity.public_key(), &peer_public) {
+                self.emit_initiator_handshake_aborted(
+                    &peer_id,
+                    reservation,
+                    "role_not_initiator",
+                );
                 self.pending_handshakes
                     .lock()
                     .cancel_reservation_if_current(&peer_info.node_id, reservation.owner);
@@ -421,9 +489,12 @@ impl Daemon {
                         }
                         candidates = self.wait_for_initial_candidate_set() => candidates,
                         changed = reservation.cancellation.changed() => {
-                            if changed.is_err() || *reservation.cancellation.borrow() {
-                                return Ok(None);
-                            }
+                            let _ = changed;
+                            self.emit_initiator_handshake_aborted(
+                                &peer_id,
+                                reservation,
+                                "candidate_gather_cancelled",
+                            );
                             return Ok(None);
                         }
                     }
@@ -444,6 +515,11 @@ impl Daemon {
                 candidate_sources.clear();
             }
             if *reservation.cancellation.borrow() {
+                self.emit_initiator_handshake_aborted(
+                    &peer_id,
+                    reservation,
+                    "candidate_gather_cancelled",
+                );
                 return Ok(None);
             }
 
@@ -463,6 +539,11 @@ impl Daemon {
                 reservation,
                 prepared,
             ) {
+                self.emit_initiator_handshake_aborted(
+                    &peer_id,
+                    reservation,
+                    "prepared_superseded",
+                );
                 return Ok(None);
             }
         }
@@ -494,6 +575,11 @@ impl Daemon {
         let prepared = match prepared {
             Some(Some(prepared)) => prepared,
             Some(None) => {
+                self.emit_initiator_handshake_aborted(
+                    &peer_id,
+                    reservation,
+                    "prepared_transaction_missing",
+                );
                 self.pending_handshakes
                     .lock()
                     .cancel_reservation_if_current(&peer_id, reservation.owner);
@@ -667,9 +753,14 @@ impl Daemon {
                     reservation.owner, status.has_active, status.has_pending_responder
                 )),
             );
-            if status.has_active || status.has_pending_responder {
+            if let Some(reason_code) = initiator_blocked_by_existing_session(
+                status.has_active,
+                status.expired,
+                status.has_pending_responder,
+            ) {
                 drop(epoch_guard);
                 drop(emit_guard);
+                self.emit_initiator_handshake_aborted(&peer_id, reservation, reason_code);
                 self.pending_handshakes
                     .lock()
                     .cancel_reservation_if_current(&peer_id, reservation.owner);
