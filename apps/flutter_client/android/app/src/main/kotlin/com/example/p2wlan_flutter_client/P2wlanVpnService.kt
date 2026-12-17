@@ -3,6 +3,7 @@ package com.example.p2wlan_flutter_client
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.Context
 import android.net.ConnectivityManager
@@ -253,6 +254,7 @@ class P2wlanVpnService : VpnService() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            logNotificationState()
 
             val request = JSONObject(requestJson)
             RoomProfilePaths.configPath(filesDir, request)
@@ -896,6 +898,31 @@ class P2wlanVpnService : VpnService() {
         } catch (error: Throwable) {
             Log.w(TAG, "Failed to close detached VPN fd", error)
         }
+    }
+
+    /**
+     * Records why the foreground notification may be invisible to the user.
+     * Android 13+ drops the notification entirely, including its status-bar
+     * icon, when POST_NOTIFICATIONS is denied, so this evidence separates a
+     * missing permission from a missing icon resource.
+     */
+    private fun logNotificationState() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val enabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            manager?.areNotificationsEnabled() ?: false
+        } else {
+            true
+        }
+        val importance = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager?.getNotificationChannel(CHANNEL_ID)?.importance
+        } else {
+            null
+        }
+        Log.i(
+            TAG,
+            "event=android_notification_posted notifications_enabled=$enabled " +
+                "channel_importance=$importance",
+        )
     }
 
     private fun createNotificationChannel() {

@@ -1,7 +1,9 @@
 package com.example.p2wlan_flutter_client
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +21,7 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "p2wlan/android_vpn"
         private const val PLATFORM_CHANNEL = "p2wlan/platform"
         private const val VPN_PERMISSION_REQUEST = 39278
+        private const val NOTIFICATION_PERMISSION_REQUEST = 39279
 
         private val roomPreparationInProgress = AtomicBoolean(false)
         private val nextActivityIncarnation = AtomicLong()
@@ -42,6 +45,26 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         applyPreferredRefreshRate()
         lifecycleCoordinator.activityRecreated(activityIncarnation, 0L)
+        ensureNotificationPermission()
+    }
+
+    /**
+     * Android 13+ suppresses every notification of the app, including the
+     * P2WLAN foreground-service one, until POST_NOTIFICATIONS is granted. The
+     * VPN keeps running without it, but the status bar then shows no P2WLAN
+     * notification icon at all.
+     */
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST,
+        )
     }
 
     override fun onResume() {
