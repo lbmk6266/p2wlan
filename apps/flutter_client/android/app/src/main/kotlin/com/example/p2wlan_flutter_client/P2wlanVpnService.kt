@@ -917,14 +917,14 @@ class P2wlanVpnService : VpnService() {
             Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("P2WLAN")
                 .setContentText("Overlay VPN is active")
-                .setSmallIcon(applicationInfo.icon)
+                .setSmallIcon(R.drawable.ic_stat_p2wlan)
                 .setOngoing(true)
                 .build()
         } else {
             Notification.Builder(this)
                 .setContentTitle("P2WLAN")
                 .setContentText("Overlay VPN is active")
-                .setSmallIcon(applicationInfo.icon)
+                .setSmallIcon(R.drawable.ic_stat_p2wlan)
                 .setOngoing(true)
                 .build()
         }
