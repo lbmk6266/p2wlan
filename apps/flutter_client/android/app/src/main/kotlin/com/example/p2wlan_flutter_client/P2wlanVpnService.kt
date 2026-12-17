@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import com.p2wlan.client.R
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
