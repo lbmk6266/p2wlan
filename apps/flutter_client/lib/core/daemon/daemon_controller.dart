@@ -177,7 +177,11 @@ class DaemonController {
   static const envDaemonBin = 'P2WLAN_DAEMON_BIN';
   static const _readyPoll = Duration(milliseconds: 400);
   static const _macosReadyTimeout = Duration(seconds: 60);
-  static const _directReadyTimeout = Duration(seconds: 20);
+  // Windows 冷启动要创建 wintun 适配器、写入 10.20.0.0/16 路由，并等待控制面
+  // 注册；在杀软实时扫描 Program Files 的机器上，实测诊断端点就绪需要 25–40 秒，
+  // 20 秒会把仍在正常启动的 daemon 杀掉并报 STARTUP_TIMEOUT。给足与 macOS 相同的
+  // 预算，避免把慢启动误判为失败。
+  static const _directReadyTimeout = Duration(seconds: 60);
   // The daemon runtime gives its task graph ten seconds to drain after a
   // shutdown signal. The GUI must allow that full budget plus scheduler
   // margin before it considers the authenticated shutdown failed.
