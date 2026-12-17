@@ -3,7 +3,6 @@ package com.example.p2wlan_flutter_client
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.NotificationManager
 import android.content.Intent
 import android.content.Context
 import android.net.ConnectivityManager
