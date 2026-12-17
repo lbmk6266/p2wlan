@@ -225,6 +225,15 @@ pub struct RelayClientConfig {
     /// relay supervisor can retry instead of burning the whole selection
     /// budget.  The registration handshake keeps its own `register_timeout`.
     pub connect_timeout: Duration,
+    /// Upper bound for resolving the relay host name, charged separately from
+    /// `connect_timeout`.
+    ///
+    /// Resolution must not share the SYN/SYN-ACK budget: a local resolver that
+    /// loses one UDP query stalls for seconds (glibc retries after 5s), and the
+    /// old shared 1500ms deadline reported that stall as "connect timed out",
+    /// leaving an otherwise healthy host unregistered on the relay. The relay
+    /// supervisor's selection timeout still bounds the whole attempt.
+    pub resolve_timeout: Duration,
     /// Physical interface used for the TCP socket. When set, the socket is
     /// pinned before connect so a system-wide TUN route cannot capture relay
     /// traffic. Loopback relay endpoints ignore this option.
@@ -254,6 +263,7 @@ impl Default for RelayClientConfig {
             allow_insecure_plaintext: false,
             relay_ticket: None,
             connect_timeout: Duration::from_millis(1500),
+            resolve_timeout: Duration::from_secs(6),
             outbound_interface: None,
             prefer_datagrams: false,
         }
@@ -280,6 +290,11 @@ impl RelayClientConfig {
         if self.connect_timeout.is_zero() {
             return Err(error::RelayError::Protocol(
                 "connect_timeout must be > 0".into(),
+            ));
+        }
+        if self.resolve_timeout.is_zero() {
+            return Err(error::RelayError::Protocol(
+                "resolve_timeout must be > 0".into(),
             ));
         }
         if self.idle_timeout.is_zero() {

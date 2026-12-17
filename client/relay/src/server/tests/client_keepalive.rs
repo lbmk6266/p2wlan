@@ -12,6 +12,14 @@ async fn test_client_config_invalid() {
         ..Default::default()
     };
     assert!(config2.validate().is_err());
+
+    // Resolution has its own budget; a zero budget must be rejected instead of
+    // silently making every relay connect fail before the SYN stage.
+    let config3 = RelayClientConfig {
+        resolve_timeout: Duration::ZERO,
+        ..Default::default()
+    };
+    assert!(config3.validate().is_err());
 }
 
 /// Verify that a silent server (never responds to pings) triggers idle timeout and
