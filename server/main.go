@@ -162,9 +162,10 @@ func main() {
 	}
 
 	// Start server
-	wakeMaintenanceContext, stopWakeMaintenance := context.WithCancel(context.Background())
-	defer stopWakeMaintenance()
-	go maintainWakeJobs(wakeMaintenanceContext, db)
+	maintenanceContext, stopMaintenance := context.WithCancel(context.Background())
+	defer stopMaintenance()
+	go maintainWakeJobs(maintenanceContext, db)
+	go maintainDevicePresence(maintenanceContext, db)
 	go func() {
 		log.Printf("Listening on %s", addr)
 		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
@@ -176,7 +177,7 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
-	stopWakeMaintenance()
+	stopMaintenance()
 
 	log.Println("Shutting down...")
 
@@ -197,6 +198,42 @@ func maintainWakeJobs(ctx context.Context, db *database.DB) {
 	for {
 		if err := db.MaintainWakeJobs(ctx, time.Now()); err != nil && ctx.Err() == nil {
 			log.Println("Wake job maintenance failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// maintainDevicePresence keeps the stored online flag converging on the
+// heartbeat lease and reaps retired device identities. The sweep is bounded per
+// tick: deleting a device also removes its credentials, wake jobs, subnet
+// routes and telemetry, so a large backlog drains over several ticks instead of
+// holding one long write transaction.
+func maintainDevicePresence(ctx context.Context, db *database.DB) {
+	const sweepInterval = 30 * time.Second
+	const reapBatch = 50
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if offline, err := db.MarkStaleDevicesOffline(database.DeviceOnlineTTL); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("event=device_presence_sweep_failed error=%v", err)
+			}
+		} else if offline > 0 {
+			log.Printf("event=device_presence_converged devices=%d", offline)
+		}
+		if reaped, err := db.ReapRetiredDevices(time.Now(), reapBatch); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("event=device_reap_failed error=%v", err)
+			}
+		} else if len(reaped) > 0 {
+			log.Printf("event=device_reaped devices=%d", len(reaped))
 		}
 		select {
 		case <-ctx.Done():

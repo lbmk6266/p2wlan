@@ -570,11 +570,95 @@ func (db *DB) listDevices(fromClause string, args ...interface{}) ([]Device, err
 	return devices, nil
 }
 
-// MarkStaleDevicesOffline sets online=0 for devices whose last_seen is older than ttlSeconds.
-func (db *DB) MarkStaleDevicesOffline(ttlSeconds int64) error {
+// MarkStaleDevicesOffline converges the persisted online flag onto the
+// heartbeat lease owned by DeviceOnlineTTL. Readers already apply the lease, so
+// this sweep exists to stop the stored flag from claiming a device is online
+// days after its last heartbeat.
+func (db *DB) MarkStaleDevicesOffline(ttlSeconds int64) (int64, error) {
 	cutoff := time.Now().Unix() - ttlSeconds
-	_, err := db.Exec(`UPDATE devices SET online = 0 WHERE online = 1 AND last_seen > 0 AND last_seen < ?`, cutoff)
-	return err
+	result, err := db.Exec(`UPDATE devices SET online = 0 WHERE online = 1 AND (last_seen <= 0 OR last_seen < ?)`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
+// DeviceDuplicateGraceSeconds is how long a superseded registration may stay in
+// the roster. A client that installs again registers a new identity, so the old
+// row keeps a distinct node id and virtual IP that no daemon can ever reach
+// again. One hour of silence next to a newer registration of the same owner,
+// name and platform proves the old row is retired.
+const DeviceDuplicateGraceSeconds = 60 * 60
+
+// DeviceRetiredGraceSeconds bounds how long a device identity that simply
+// stopped heartbeating stays in the roster. Wake targets are excluded from
+// reaping, because an intentionally powered-off machine is the whole point of
+// remote wake and must keep its identity.
+const DeviceRetiredGraceSeconds = 30 * 24 * 60 * 60
+
+// ListReapableDeviceIDs returns retired device identities that no daemon can
+// reach any more: offline, without a wake target, and either superseded by a
+// newer registration of the same owner/name/platform or silent for the retired
+// grace period.
+func (db *DB) ListReapableDeviceIDs(now time.Time, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	duplicateCutoff := now.Unix() - DeviceDuplicateGraceSeconds
+	retiredCutoff := now.Unix() - DeviceRetiredGraceSeconds
+	rows, err := db.Query(`SELECT d.id FROM devices d
+		WHERE d.online = 0
+			AND NOT EXISTS (SELECT 1 FROM wake_targets w WHERE w.device_id = d.id)
+			AND (
+				(d.last_seen > 0 AND d.last_seen < ?)
+				OR (d.last_seen > 0 AND d.last_seen < ? AND EXISTS (
+					SELECT 1 FROM devices newer
+					WHERE newer.id != d.id
+						AND newer.user_id = d.user_id
+						AND newer.network_id = d.network_id
+						AND newer.device_name = d.device_name
+						AND newer.platform = d.platform
+						AND (newer.last_seen > d.last_seen
+							OR (newer.last_seen = d.last_seen AND newer.created_at > d.created_at))
+				))
+			)
+		ORDER BY d.last_seen LIMIT ?`, retiredCutoff, duplicateCutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ReapRetiredDevices deletes at most limit retired identities and returns the
+// ids it removed. Every dependent row (credentials, tunnels, wake jobs, subnet
+// routes, path telemetry) is removed by the same transaction DeleteDevice uses
+// for an explicit device removal.
+func (db *DB) ReapRetiredDevices(now time.Time, limit int) ([]string, error) {
+	ids, err := db.ListReapableDeviceIDs(now, limit)
+	if err != nil {
+		return nil, err
+	}
+	removed := []string{}
+	for _, id := range ids {
+		if err := db.DeleteDevice(id); err != nil {
+			return removed, err
+		}
+		removed = append(removed, id)
+	}
+	return removed, nil
 }
 
 func (db *DB) updateDeviceEndpointInternal(deviceID, endpoint, natType string, relayRTTMS *int64, isHeartbeat bool, expectedRegistrationSequence *int64) error {
