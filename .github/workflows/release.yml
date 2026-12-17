@@ -640,14 +640,16 @@ jobs:
           Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
-          Name: "{autoprograms}\P2WLAN"; Filename: "{app}\p2wlan_flutter_client.exe"
-          Name: "{autodesktop}\P2WLAN"; Filename: "{app}\p2wlan_flutter_client.exe"; Tasks: desktopicon
+          ; Flutter 在部分 Windows 显卡与远程会话上启用 Impeller(OpenGL) 会直接白屏退出，
+          ; 快捷方式统一带 --no-enable-impeller，保证从开始菜单与桌面启动都走稳定渲染路径。
+          Name: "{autoprograms}\P2WLAN"; Filename: "{app}\p2wlan_flutter_client.exe"; Parameters: "--no-enable-impeller"
+          Name: "{autodesktop}\P2WLAN"; Filename: "{app}\p2wlan_flutter_client.exe"; Parameters: "--no-enable-impeller"; Tasks: desktopicon
 
           [Tasks]
           Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
           [Run]
-          Filename: "{app}\p2wlan_flutter_client.exe"; Description: "Launch P2WLAN"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\p2wlan_flutter_client.exe"; Parameters: "--no-enable-impeller"; Description: "Launch P2WLAN"; Flags: nowait postinstall skipifsilent
 
           [Code]
           function IsProductMachineInstall: Boolean;
