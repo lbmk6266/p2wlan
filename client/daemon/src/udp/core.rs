@@ -158,6 +158,7 @@ impl UdpTransport {
             inbound_tx: None,
             inbound_publication_owner: Arc::new(AtomicU64::new(0)),
             peer_reflexive_ingress: None,
+            traversal_observers: None,
             validation_trigger: None,
             triggered_checks: Arc::new(Mutex::new(HashMap::new())),
             nat_maintainers: Arc::new(Mutex::new(HashMap::new())),
@@ -460,6 +461,17 @@ impl UdpTransport {
     /// UDP reader or silently discarding the value needed for the next check.
     pub fn with_peer_reflexive_observer(mut self, ingress: PeerReflexiveIngress) -> Self {
         self.peer_reflexive_ingress = Some(ingress);
+        self
+    }
+
+    /// Share the daemon's live traversal-observer endpoint set (STUN / UDP
+    /// observers). Used to reject authenticated probes whose source is one of
+    /// our own observers instead of a peer's real reflexive endpoint.
+    pub fn with_traversal_observers(
+        mut self,
+        observers: Arc<tokio::sync::RwLock<Vec<SocketAddr>>>,
+    ) -> Self {
+        self.traversal_observers = Some(observers);
         self
     }
 

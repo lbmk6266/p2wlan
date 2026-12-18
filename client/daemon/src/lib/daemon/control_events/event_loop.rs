@@ -417,10 +417,9 @@ impl Daemon {
                                             .await;
                                     }));
                                 } else {
-                                    // Do not lose the roster edge merely because an
-                                    // older initiator is still preparing or waiting
-                                    // for its answer. The newest peer snapshot will
-                                    // be retried after a slow-work slot is released.
+                                    // Keep the roster snapshot queued for the next
+                                    // slow-work slot; the single-flight reservation
+                                    // rejects it if the older owner is still live.
                                     let queued = enqueue_deferred_initiator_handshake(
                                         &mut deferred_initiators,
                                         peer_info.clone(),

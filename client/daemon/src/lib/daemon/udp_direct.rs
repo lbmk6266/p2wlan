@@ -405,7 +405,7 @@ async fn run_udp_direct_instance(
         stun_servers,
         stun_server_specs: _,
         udp_observer_specs: _,
-        runtime_stun_servers: _,
+        runtime_stun_servers,
         stun_timeout,
         udp_advertise,
         upnp_enabled,
@@ -456,6 +456,7 @@ async fn run_udp_direct_instance(
         .with_wireguard_transport(direct_validation_transport.clone())
         .with_inbound_sink(udp_inbound_tx.clone())
         .with_peer_reflexive_observer(peer_reflexive_ingress.clone())
+        .with_traversal_observers(runtime_stun_servers.clone())
         .with_dplpmtud_local_virtual_ip(dplpmtud_local_virtual_ip);
     // Matched ACKs enter the same scheduler as peer-reflexive
     // observations. The ingress is synchronous/nonblocking for the

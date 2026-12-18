@@ -285,6 +285,11 @@ pub struct UdpTransport {
     /// observations.  The daemon-side consumer owns the only receive loop;
     /// UDP readers submit synchronously and never wait on a worker queue.
     peer_reflexive_ingress: Option<PeerReflexiveIngress>,
+    /// Configured STUN / traversal observer endpoints. Packets and peer
+    /// reflexive observations sourced from these servers are never valid peer
+    /// endpoints, so the UDP boundary rejects them before they can poison
+    /// candidate state.
+    traversal_observers: Option<Arc<tokio::sync::RwLock<Vec<SocketAddr>>>>,
     /// Optional daemon-registered ingress for daemon-internal
     /// direct-validation observations.
     ///

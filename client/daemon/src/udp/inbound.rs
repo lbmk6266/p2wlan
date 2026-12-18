@@ -698,6 +698,19 @@ impl UdpTransport {
                     );
                     continue;
                 };
+                if let Some(observers) = &self.traversal_observers {
+                    let is_observer = {
+                        let observers = observers.read().await;
+                        is_traversal_observer_endpoint(source, &observers)
+                    };
+                    if is_observer {
+                        warn!(
+                            "Ignored authenticated UDP probe from {}: source {} is a configured traversal observer",
+                            identity.source_node_id, source
+                        );
+                        continue;
+                    }
+                }
                 let pending_token = match &key_candidate.role {
                     ProbeKeyRole::Pending { token } => Some(token.clone()),
                     _ => None,

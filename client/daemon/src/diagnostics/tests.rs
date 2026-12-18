@@ -145,7 +145,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(serve_speedtest(listener, shutdown_rx));
+        let worker = tokio::spawn(serve_speedtest(listener, shutdown_rx, None));
 
         let result =
             run_speedtest_client(addr, "127.0.0.1".to_string(), Duration::from_millis(600))

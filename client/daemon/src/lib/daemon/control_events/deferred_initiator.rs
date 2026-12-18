@@ -53,10 +53,11 @@ impl Daemon {
         deferred: &mut InitiatorQueue<control::PeerInfo>,
     ) {
         // A reservation can be temporarily unavailable because this peer's
-        // current handshake owner is still running.  Scan each queued peer at
-        // most once per drain pass: keep blocked entries newest-wins while
-        // still admitting unrelated peers behind them.  A later completion
-        // pass will retry the preserved entry after the owner releases it.
+        // current handshake owner is still running. Re-enqueueing on every
+        // 25ms drain tick would spin forever against that live owner and flood
+        // the timeline, so a blocked entry is dropped with an explicit reason:
+        // the live owner finishes or retries through its own ledger, and a
+        // later roster edge or the maintenance scan re-triggers the handshake.
         let initial_queue_len = deferred.len();
         let mut scanned = 0usize;
         while slow_work.len() < MAX_CONTROL_EVENT_SLOW_WORK && scanned < initial_queue_len {
@@ -76,7 +77,8 @@ impl Daemon {
                 continue;
             }
 
-            if !self.should_start_initiator_handshake(&peer_info) {
+            let role = self.initiator_handshake_role(&peer_info);
+            if !role.unwrap_or(true) {
                 continue;
             }
 
@@ -84,13 +86,15 @@ impl Daemon {
                 .reserve_event_initiator_handshake(&peer_id)
                 .into_reservation()
             else {
-                // An existing pending handshake or starting worker owns this
-                // peer. Keep the newest roster update for the next completion
-                // pass; dropping it here would make endpoint/incarnation
-                // changes wait for an unrelated future control poll.
-                let _ = enqueue_deferred_initiator_handshake(deferred, peer_info);
+                self.timeline.emit(
+                    "initiator_handshake_deferred_dropped",
+                    None,
+                    Some("handshake_owner_busy"),
+                    Some(format!("peer={peer_id}")),
+                );
                 continue;
             };
+            self.emit_initiator_handshake_role(&peer_info, role);
             self.timeline.emit(
                 "initiator_handshake_deferred_admitted",
                 None,

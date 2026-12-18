@@ -1283,6 +1283,32 @@ impl Daemon {
             return;
         }
         let peer_id = &work.from_node_id;
+        if let Ok(observed_addr) = work.observed_endpoint.parse::<SocketAddr>() {
+            let is_observer = {
+                let observers = self.runtime_stun_servers.read().await;
+                crate::udp::is_traversal_observer_endpoint(observed_addr, &observers)
+            };
+            if is_observer {
+                warn!(
+                    "Rejected relay-assisted peer-reflexive observation from {peer_id}: {} is a configured traversal observer",
+                    work.observed_endpoint
+                );
+                self.peers
+                    .record_direct_event(
+                        peer_id,
+                        "peer_reflexive_rejected",
+                        Some(observed_addr),
+                        None,
+                        None,
+                        format!(
+                            "reason_code=traversal_observer_endpoint endpoint={}",
+                            work.observed_endpoint
+                        ),
+                    )
+                    .await;
+                return;
+            }
+        }
         let already_direct_at_arrival = self.peers.should_defer_relay_assisted_punch(peer_id).await;
         let local_candidate_changed = tokio::select! {
             changed = cancellation.changed() => {

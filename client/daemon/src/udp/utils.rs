@@ -132,3 +132,43 @@ fn stun_transaction_id(data: &[u8]) -> Option<StunTransactionId> {
     }
     data[8..20].try_into().ok()
 }
+
+/// Whether an endpoint is one of this daemon's own NAT-traversal observer
+/// servers (STUN / UDP observers). Such servers only answer binding requests;
+/// they can never be a peer's reflexive endpoint.
+pub(crate) fn is_traversal_observer_endpoint(
+    endpoint: SocketAddr,
+    observers: &[SocketAddr],
+) -> bool {
+    observers.iter().any(|observer| *observer == endpoint)
+}
+
+#[cfg(test)]
+mod traversal_observer_tests {
+    use super::is_traversal_observer_endpoint;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn configured_observer_is_recognized_only_at_exact_endpoint() {
+        let observers: Vec<SocketAddr> = vec![
+            "162.159.207.0:3478".parse().unwrap(),
+            "[2606:4700:4700::1111]:3478".parse().unwrap(),
+        ];
+        assert!(is_traversal_observer_endpoint(
+            "162.159.207.0:3478".parse().unwrap(),
+            &observers
+        ));
+        assert!(!is_traversal_observer_endpoint(
+            "162.159.207.0:3479".parse().unwrap(),
+            &observers
+        ));
+        assert!(!is_traversal_observer_endpoint(
+            "162.159.207.1:3478".parse().unwrap(),
+            &observers
+        ));
+        assert!(!is_traversal_observer_endpoint(
+            "162.159.207.0:3478".parse().unwrap(),
+            &[]
+        ));
+    }
+}

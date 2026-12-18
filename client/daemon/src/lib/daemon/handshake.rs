@@ -470,6 +470,25 @@ impl Daemon {
     /// path can report the precise configuration error instead of silently
     /// suppressing it.
     fn should_start_initiator_handshake(&self, peer_info: &control::PeerInfo) -> bool {
+        let role = self.initiator_handshake_role(peer_info);
+        self.emit_initiator_handshake_role(peer_info, role);
+        role.unwrap_or(true)
+    }
+
+    /// Pure role decision without timeline emission, for hot retry paths that
+    /// must not log a role decision on every drain pass.
+    fn initiator_handshake_role(&self, peer_info: &control::PeerInfo) -> Option<bool> {
+        should_start_initiator_for_encoded_keys(
+            &self.config.node.private_key,
+            &peer_info.public_key,
+        )
+    }
+
+    fn emit_initiator_handshake_role(
+        &self,
+        peer_info: &control::PeerInfo,
+        role: Option<bool>,
+    ) {
         let local_public_fingerprint =
             decode_x25519_key(&self.config.node.private_key, "node private key")
                 .ok()
@@ -482,10 +501,7 @@ impl Daemon {
             .ok()
             .map(|public_key| handshake_public_key_fingerprint(&public_key))
             .unwrap_or_else(|| "invalid".to_string());
-        let Some(should_start) = should_start_initiator_for_encoded_keys(
-            &self.config.node.private_key,
-            &peer_info.public_key,
-        ) else {
+        let Some(should_start) = role else {
             self.timeline.emit(
                 "initiator_handshake_role",
                 None,
@@ -495,7 +511,7 @@ impl Daemon {
                     peer_info.node_id, local_public_fingerprint, peer_public_fingerprint
                 )),
             );
-            return true;
+            return;
         };
         self.timeline.emit(
             "initiator_handshake_role",
@@ -521,7 +537,6 @@ impl Daemon {
                 Some(format!("peer={} local_role=responder", peer_info.node_id)),
             );
         }
-        should_start
     }
 }
 

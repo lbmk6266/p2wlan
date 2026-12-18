@@ -97,21 +97,96 @@ async fn diagnostics_shutdown(shutdown_rx: &mut tokio::sync::watch::Receiver<boo
     }
 }
 
+/// IPv4 overlay scope for a wildcard-bound speedtest listener.
+///
+/// Binding the overlay VIP directly is not portable (Android returns
+/// `EADDRNOTAVAIL` for the TUN address), so the fallback listener binds
+/// `0.0.0.0` and only accepts peers from the overlay prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpeedtestPeerScope {
+    network: u32,
+    mask: u32,
+}
+
+impl SpeedtestPeerScope {
+    fn from_cidr(cidr: &str) -> Option<Self> {
+        let (ip, prefix) = cidr.trim().split_once('/')?;
+        let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+        let prefix = prefix.parse::<u32>().ok()?;
+        if prefix > 32 {
+            return None;
+        }
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        Some(Self {
+            network: u32::from(ip) & mask,
+            mask,
+        })
+    }
+
+    fn allows(&self, ip: std::net::IpAddr) -> bool {
+        match ip {
+            std::net::IpAddr::V4(ip) => (u32::from(ip) & self.mask) == self.network,
+            std::net::IpAddr::V6(_) => false,
+        }
+    }
+}
+
+enum SpeedtestStartError {
+    Bind(std::io::Error),
+    Other(DaemonError),
+}
+
+impl std::fmt::Display for SpeedtestStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bind(err) => write!(f, "{err}"),
+            Self::Other(err) => write!(f, "{err}"),
+        }
+    }
+}
+
 pub async fn run_speedtest_server_with_retry(
     virtual_ip: String,
+    overlay_cidr: String,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    let bind = format!("{virtual_ip}:{SPEEDTEST_PORT}");
+    let primary = format!("{virtual_ip}:{SPEEDTEST_PORT}");
+    let wildcard = format!("0.0.0.0:{SPEEDTEST_PORT}");
+    let mut bind = primary.clone();
+    let mut peer_scope: Option<SpeedtestPeerScope> = None;
     let mut attempt = 0usize;
     loop {
         if *shutdown_rx.borrow() || shutdown_rx.has_changed().is_err() {
             return Ok(());
         }
-        match run_speedtest_server(bind.clone(), shutdown_rx.clone()).await {
+        match run_speedtest_server(&bind, peer_scope, shutdown_rx.clone()).await {
             Ok(()) => return Ok(()),
             Err(err) => {
                 if *shutdown_rx.borrow() {
                     return Ok(());
+                }
+                let address_unavailable = matches!(
+                    &err,
+                    SpeedtestStartError::Bind(io)
+                        if io.kind() == std::io::ErrorKind::AddrNotAvailable
+                );
+                if address_unavailable && bind == primary {
+                    if let Some(scope) = SpeedtestPeerScope::from_cidr(&overlay_cidr) {
+                        warn!(
+                            "Speedtest endpoint cannot bind {primary} ({err}); falling back to {wildcard} restricted to overlay {overlay_cidr}"
+                        );
+                        peer_scope = Some(scope);
+                        bind = wildcard.clone();
+                        attempt = 0;
+                        continue;
+                    }
+                    warn!(
+                        "Speedtest endpoint cannot bind {primary} ({err}) and overlay CIDR '{overlay_cidr}' is unusable for a wildcard fallback"
+                    );
                 }
                 attempt = attempt.saturating_add(1);
                 if attempt == 1 || attempt.is_power_of_two() {
@@ -127,22 +202,28 @@ pub async fn run_speedtest_server_with_retry(
 }
 
 async fn run_speedtest_server(
-    bind: String,
+    bind: &str,
+    peer_scope: Option<SpeedtestPeerScope>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<()> {
-    let listener = TcpListener::bind(&bind).await.map_err(|e| {
-        DaemonError::Network(format!("failed to bind speedtest endpoint at {bind}: {e}"))
+) -> std::result::Result<(), SpeedtestStartError> {
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(SpeedtestStartError::Bind)?;
+    let local_addr = listener.local_addr().map_err(|e| {
+        SpeedtestStartError::Other(DaemonError::Network(format!(
+            "failed to read speedtest local addr: {e}"
+        )))
     })?;
-    let local_addr = listener
-        .local_addr()
-        .map_err(|e| DaemonError::Network(format!("failed to read speedtest local addr: {e}")))?;
     info!("Speedtest endpoint listening at {local_addr}");
-    serve_speedtest(listener, shutdown_rx).await
+    serve_speedtest(listener, shutdown_rx, peer_scope)
+        .await
+        .map_err(SpeedtestStartError::Other)
 }
 
 async fn serve_speedtest(
     listener: TcpListener,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    peer_scope: Option<SpeedtestPeerScope>,
 ) -> Result<()> {
     let admission = Arc::new(SpeedtestAdmission::default());
     let mut tasks = tokio::task::JoinSet::new();
@@ -160,6 +241,11 @@ async fn serve_speedtest(
                     Ok(value) => value,
                     Err(err) => break Err(DaemonError::Network(format!("speedtest accept failed: {err}"))),
                 };
+                if peer_scope.is_some_and(|scope| !scope.allows(remote_addr.ip())) {
+                    debug!("speedtest rejected non-overlay peer {remote_addr}");
+                    drop(stream);
+                    continue;
+                }
                 let Some(permit) = admission.acquire(remote_addr.ip()) else {
                     drop(stream);
                     continue;
@@ -616,6 +702,19 @@ mod speedtest_reliability_tests {
     }
 
     #[test]
+    fn peer_scope_only_accepts_ipv4_addresses_in_the_overlay_prefix() {
+        let scope = SpeedtestPeerScope::from_cidr("10.20.0.0/16").unwrap();
+        assert!(scope.allows("10.20.0.8".parse().unwrap()));
+        assert!(scope.allows("10.20.255.254".parse().unwrap()));
+        assert!(!scope.allows("10.21.0.8".parse().unwrap()));
+        assert!(!scope.allows("192.168.1.1".parse().unwrap()));
+        assert!(!scope.allows("::ffff:10.20.0.8".parse().unwrap()));
+        assert_eq!(SpeedtestPeerScope::from_cidr("10.20.0.0/33"), None);
+        assert_eq!(SpeedtestPeerScope::from_cidr("not-a-cidr"), None);
+        assert_eq!(SpeedtestPeerScope::from_cidr("2001:db8::/64"), None);
+    }
+
+    #[test]
     fn acknowledgements_require_exactly_a_valid_count() {
         assert_eq!(parse_speedtest_upload_ack(b"OK 123"), Some(123));
         for ack in [
@@ -711,7 +810,7 @@ mod speedtest_reliability_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(serve_speedtest(listener, shutdown_rx));
+        let task = tokio::spawn(serve_speedtest(listener, shutdown_rx, None));
         let mut client = TcpStream::connect(addr).await.unwrap();
         client
             .write_all(b"P2WLAN_SPEEDTEST upload 30000\n")
@@ -736,7 +835,7 @@ mod speedtest_reliability_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(serve_speedtest(listener, shutdown_rx));
+        let task = tokio::spawn(serve_speedtest(listener, shutdown_rx, None));
         for _ in 0..3 {
             let result =
                 run_speedtest_client(addr, "127.0.0.1".to_string(), Duration::from_millis(600))

@@ -120,6 +120,62 @@ fn deferred_initiator_queue_removes_offline_or_replaced_peer() {
 }
 
 #[tokio::test]
+async fn deferred_initiator_busy_owner_is_dropped_without_requeue_spin() {
+    use futures_util::stream::FuturesUnordered;
+
+    let config = Config::generate_default("http://127.0.0.1:1", "net-deferred-busy").unwrap();
+    let daemon = Daemon::new(config);
+    let local_public = daemon.local_identity().unwrap().public_key();
+    let peer_identity = loop {
+        let identity = NodeIdentity::generate();
+        if local_public < identity.public_key() {
+            break identity;
+        }
+    };
+    let peer_info = control::PeerInfo {
+        capabilities: crate::control::PeerCapabilities::default(),
+        registration_seq: 0,
+        node_id: "peer-deferred-busy".to_string(),
+        device_name: String::new(),
+        app_version: String::new(),
+        public_key: hex::encode(peer_identity.public_key()),
+        endpoint: String::new(),
+        nat_type: "Unknown".to_string(),
+        virtual_ip: "10.20.0.2".to_string(),
+        online: true,
+        last_seen: 0,
+        relay_rtt_ms: None,
+    };
+    daemon.peers.add_peer(&peer_info).await;
+    let live_owner = daemon
+        .reserve_event_initiator_handshake(&peer_info.node_id)
+        .expect("initial owner reservation must be admitted");
+    let mut queue = InitiatorQueue::new();
+    assert!(enqueue_deferred_initiator_handshake(
+        &mut queue,
+        peer_info.clone()
+    ));
+    let mut slow_work: FuturesUnordered<ControlEventWork<'_>> = FuturesUnordered::new();
+    daemon.drain_deferred_initiator_handshakes(&mut slow_work, &mut queue);
+    assert!(
+        queue.is_empty(),
+        "a busy deferred entry must not be re-enqueued on every drain tick"
+    );
+    assert!(
+        slow_work.is_empty(),
+        "no second owner may start while the first reservation is live"
+    );
+    assert!(daemon.timeline.snapshot().events.iter().any(|event| {
+        event.event == "initiator_handshake_deferred_dropped"
+            && event.reason_code.as_deref() == Some("handshake_owner_busy")
+    }));
+    daemon
+        .pending_handshakes
+        .lock()
+        .cancel_reservation_if_current(&peer_info.node_id, live_owner.owner);
+}
+
+#[tokio::test]
 async fn candidate_snapshot_reader_observes_only_committed_tuple() {
     let daemon = Daemon::new(Config::generate_default("http://127.0.0.1:1", "net1").unwrap());
     let candidates = vec!["192.168.1.20:40000".to_string()];
