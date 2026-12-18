@@ -740,7 +740,10 @@ mod relay_resolve_budget {
             .unwrap_err();
         let message = message_of(&error);
         assert!(message.contains("DNS resolution"), "unexpected: {message}");
-        assert!(!message.contains("connect timed out"), "unexpected: {message}");
+        assert!(
+            !message.contains("connect timed out"),
+            "unexpected: {message}"
+        );
     }
 
     #[tokio::test]
