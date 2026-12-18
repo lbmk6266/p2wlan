@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -61,6 +62,15 @@ type Artifact struct {
 	Size        int64  `json:"size"`
 	SHA256      string `json:"sha256"`
 	Description string `json:"description"`
+	// Version is the client build the artifact carries. It may legitimately
+	// differ from the channel version (for example a fix build published next
+	// to a release), so the page shows it per artifact and only falls back to
+	// the channel version when the manifest omits it.
+	Version string `json:"version"`
+	// BuiltAt is the RFC3339 timestamp of the build that produced the
+	// artifact. It is separate from the channel's published_at: a re-published
+	// older build keeps its own creation time.
+	BuiltAt string `json:"built_at"`
 }
 
 // Server serves the download page and its artifacts from one directory.
@@ -78,6 +88,8 @@ type artifactView struct {
 	Kind        string
 	SizeLabel   string
 	ShortSHA256 string
+	Version     string
+	BuiltAt     string
 	URL         string
 }
 
@@ -256,6 +268,10 @@ func (s *Server) buildView(manifest *Manifest) pageView {
 			Notes:       channel.Notes,
 		}
 		for _, artifact := range channel.Artifacts {
+			version := strings.TrimSpace(artifact.Version)
+			if version == "" {
+				version = channel.Version
+			}
 			entry.Artifacts = append(entry.Artifacts, artifactView{
 				Description: artifact.Description,
 				Name:        artifact.Name,
@@ -264,6 +280,8 @@ func (s *Server) buildView(manifest *Manifest) pageView {
 				Kind:        artifact.Kind,
 				SizeLabel:   formatSize(artifact.Size),
 				ShortSHA256: shortHash(artifact.SHA256),
+				Version:     version,
+				BuiltAt:     formatBuiltAt(artifact.BuiltAt),
 				URL:         s.artifactURL(artifact.Name),
 			})
 		}
@@ -303,6 +321,27 @@ func formatSize(size int64) string {
 	return fmt.Sprintf("%.2f MB", float64(size)/(1024*1024))
 }
 
+// builtAtLayout is the human-readable form of a client creation time.
+const builtAtLayout = "2006-01-02 15:04"
+
+// displayZone keeps the page readable for the deployment's audience without
+// depending on tzdata being installed in the container image.
+var displayZone = time.FixedZone("UTC+8", 8*60*60)
+
+// formatBuiltAt renders a manifest built_at value. Unparseable values are shown
+// verbatim instead of being hidden, so a broken manifest stays diagnosable.
+func formatBuiltAt(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "—"
+	}
+	parsed, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return trimmed
+	}
+	return parsed.In(displayZone).Format(builtAtLayout)
+}
+
 func shortHash(hash string) string {
 	if len(hash) <= shortHashLength {
 		return hash
@@ -334,12 +373,30 @@ var pageTemplate = template.Must(template.New("download").Parse(`<!doctype html>
   .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #065f46; color: #a7f3d0; font-size: 12px; }
   table { width: 100%; border-collapse: collapse; margin-top: 14px; }
   th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #334155; font-size: 14px; vertical-align: top; }
-  th { color: #94a3b8; font-weight: 500; }
-  a.dl { display: inline-block; padding: 7px 14px; border-radius: 8px; background: #0ea5e9; color: #001018; text-decoration: none; font-weight: 600; }
+  th { color: #94a3b8; font-weight: 500; white-space: nowrap; }
+  .table-wrap { overflow-x: auto; }
+  a.dl { display: inline-block; padding: 7px 14px; border-radius: 8px; background: #0ea5e9; color: #001018; text-decoration: none; font-weight: 600; white-space: nowrap; }
   a.dl:hover { background: #38bdf8; }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #cbd5e1; word-break: break-all; }
   .empty { color: #fca5a5; }
   footer { margin-top: 26px; color: #64748b; font-size: 13px; }
+  @media (max-width: 760px) {
+    .wrap { padding: 24px 14px 48px; }
+    h1 { font-size: 22px; }
+    .sub { margin-bottom: 20px; }
+    .card { padding: 16px; }
+    .table-wrap { overflow-x: visible; }
+    thead { display: none; }
+    table, tbody, tr, td { display: block; width: auto; }
+    tr { border: 1px solid #334155; border-radius: 12px; padding: 6px 12px; margin-top: 12px; }
+    td { border-bottom: 1px dashed #334155; padding: 9px 0; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    tr td:last-child { border-bottom: 0; }
+    td::before { content: attr(data-label); color: #94a3b8; flex: 0 0 auto; font-size: 13px; }
+    td .cell { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+    td.dl-cell { padding-top: 10px; }
+    td.dl-cell::before { content: none; }
+    a.dl { display: block; text-align: center; }
+  }
 </style>
 </head>
 <body>
@@ -353,18 +410,26 @@ var pageTemplate = template.Must(template.New("download").Parse(`<!doctype html>
     <strong style="margin-left:8px;font-size:18px">{{.Version}}</strong>
     <span style="color:#94a3b8;margin-left:10px">发布于 {{.PublishedAt}}</span>
     <div style="margin-top:10px;color:#cbd5e1">{{.Notes}}</div>
+    <div class="table-wrap">
     <table>
-      <tr><th>文件</th><th>平台</th><th>大小</th><th>SHA-256</th><th></th></tr>
+      <thead>
+      <tr><th>文件</th><th>版本</th><th>平台</th><th>大小</th><th>创建时间</th><th>SHA-256</th><th></th></tr>
+      </thead>
+      <tbody>
       {{- range .Artifacts}}
       <tr>
-        <td>{{.Description}}<br><code>{{.Name}}</code></td>
-        <td>{{.Platform}}/{{.Arch}}<br>{{.Kind}}</td>
-        <td>{{.SizeLabel}}</td>
-        <td><code>{{.ShortSHA256}}</code></td>
-        <td><a class="dl" href="{{.URL}}">下载</a></td>
+        <td data-label="文件"><div class="cell">{{.Description}}<br><code>{{.Name}}</code></div></td>
+        <td data-label="版本"><div class="cell">{{.Version}}</div></td>
+        <td data-label="平台"><div class="cell">{{.Platform}}/{{.Arch}}<br>{{.Kind}}</div></td>
+        <td data-label="大小"><div class="cell">{{.SizeLabel}}</div></td>
+        <td data-label="创建时间"><div class="cell">{{.BuiltAt}}</div></td>
+        <td data-label="SHA-256"><div class="cell"><code>{{.ShortSHA256}}</code></div></td>
+        <td class="dl-cell"><a class="dl" href="{{.URL}}">下载</a></td>
       </tr>
       {{- end}}
+      </tbody>
     </table>
+    </div>
   </div>
   {{- end}}
   {{- else}}

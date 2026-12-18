@@ -76,6 +76,58 @@ func TestDownloadPageRendersAdvertisedArtifacts(t *testing.T) {
 	}
 }
 
+func TestDownloadPageShowsPerArtifactVersionAndCreationTime(t *testing.T) {
+	server, dir := newTestServer(t)
+	manifest := `{
+  "schema_version": 1,
+  "updated_at": "2026-12-18T04:10:00Z",
+  "channels": {
+    "stable": {
+      "version": "1.0.5",
+      "published_at": "2026-12-17T15:28:56Z",
+      "notes": "修复版",
+      "artifacts": [
+        {"name":"p2wlan-agent.bin","platform":"android","arch":"arm64-v8a","kind":"apk","size":1048576,"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","description":"修复包","version":"1.0.6 build 182b6f07","built_at":"2026-12-18T03:58:00Z"}
+      ]
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, manifestFileName), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	newMux(t, server).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/download/", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("page status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{
+		"1.0.6 build 182b6f07", // per-artifact version overrides the channel version
+		"2026-12-18 11:58",     // built_at rendered in the display zone
+		`data-label="版本"`,
+		`data-label="创建时间"`,
+		"@media (max-width: 760px)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("page body is missing %q", want)
+		}
+	}
+}
+
+func TestDownloadPageFallsBackToChannelVersionAndEmptyBuildTime(t *testing.T) {
+	server, _ := newTestServer(t)
+	recorder := httptest.NewRecorder()
+	newMux(t, server).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/download/", nil))
+	body := recorder.Body.String()
+	if !strings.Contains(body, "1.0.5") {
+		t.Fatal("expected the channel version to stand in for a missing artifact version")
+	}
+	if !strings.Contains(body, "—") {
+		t.Fatal("expected a placeholder for a missing creation time")
+	}
+}
+
 func TestDownloadPageServesPathOutsideFilesPrefix(t *testing.T) {
 	server, _ := newTestServer(t)
 	recorder := httptest.NewRecorder()
