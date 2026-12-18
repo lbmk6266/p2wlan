@@ -140,7 +140,7 @@ pub(crate) fn is_traversal_observer_endpoint(
     endpoint: SocketAddr,
     observers: &[SocketAddr],
 ) -> bool {
-    observers.iter().any(|observer| *observer == endpoint)
+    observers.contains(&endpoint)
 }
 
 #[cfg(test)]

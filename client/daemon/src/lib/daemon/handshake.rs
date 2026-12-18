@@ -484,11 +484,7 @@ impl Daemon {
         )
     }
 
-    fn emit_initiator_handshake_role(
-        &self,
-        peer_info: &control::PeerInfo,
-        role: Option<bool>,
-    ) {
+    fn emit_initiator_handshake_role(&self, peer_info: &control::PeerInfo, role: Option<bool>) {
         let local_public_fingerprint =
             decode_x25519_key(&self.config.node.private_key, "node private key")
                 .ok()
@@ -729,7 +725,10 @@ mod initiate_admission_tests {
     /// WireGuard session behind it.
     #[test]
     fn expired_active_session_allows_a_replacement_handshake() {
-        assert_eq!(initiator_blocked_by_existing_session(true, true, false), None);
+        assert_eq!(
+            initiator_blocked_by_existing_session(true, true, false),
+            None
+        );
         assert_eq!(
             initiator_blocked_by_existing_session(false, false, false),
             None

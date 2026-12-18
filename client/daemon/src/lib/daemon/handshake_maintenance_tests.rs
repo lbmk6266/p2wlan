@@ -389,7 +389,11 @@ mod maintenance_integration_tests {
             None,
             now
         ));
-        assert!(responder_emergency_due(RESPONDER_EMERGENCY_SCANS, None, now));
+        assert!(responder_emergency_due(
+            RESPONDER_EMERGENCY_SCANS,
+            None,
+            now
+        ));
     }
 
     #[test]

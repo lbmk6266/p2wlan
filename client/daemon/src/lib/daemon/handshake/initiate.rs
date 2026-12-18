@@ -385,11 +385,7 @@ impl Daemon {
                 }
             };
             if !local_is_designated_handshake_initiator(&identity.public_key(), &peer_public) {
-                self.emit_initiator_handshake_aborted(
-                    &peer_id,
-                    reservation,
-                    "role_not_initiator",
-                );
+                self.emit_initiator_handshake_aborted(&peer_id, reservation, "role_not_initiator");
                 self.pending_handshakes
                     .lock()
                     .cancel_reservation_if_current(&peer_info.node_id, reservation.owner);
@@ -539,11 +535,7 @@ impl Daemon {
                 reservation,
                 prepared,
             ) {
-                self.emit_initiator_handshake_aborted(
-                    &peer_id,
-                    reservation,
-                    "prepared_superseded",
-                );
+                self.emit_initiator_handshake_aborted(&peer_id, reservation, "prepared_superseded");
                 return Ok(None);
             }
         }
