@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -140,8 +141,11 @@ class RustTestRunnerTests(unittest.TestCase):
         self.assertTrue(all(entry["actual_executed"] == 1 for entry in contention_group["runs"]))
         self.assertEqual(manifest["groups"][0]["status"], "passed")
         self.assertEqual(manifest["groups"][2]["status"], "passed")
-        self.assertEqual((self.evidence.stat().st_mode & 0o777), 0o700)
-        self.assertEqual((self.evidence / "manifest.json").stat().st_mode & 0o777, 0o600)
+        if os.name == "posix":
+            # Windows has no POSIX mode bits; privacy there is ACL based, so the
+            # 0700/0600 expectations only describe the Unix evidence layout.
+            self.assertEqual((self.evidence.stat().st_mode & 0o777), 0o700)
+            self.assertEqual((self.evidence / "manifest.json").stat().st_mode & 0o777, 0o600)
 
     def test_empty_and_ignored_only_plan_groups_fail_before_any_test_runs(self):
         for selector, listing, message in (

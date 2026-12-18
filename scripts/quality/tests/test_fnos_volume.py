@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,10 @@ class FnosVolumeTests(unittest.TestCase):
             self.assertEqual(result, volume / "p2wlan")
             self.assertFalse(result.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Windows Path('/') is not absolute, so the Linux system-root guard cannot be exercised here",
+    )
     def test_rejects_unmounted_volume_and_system_root(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "not mounted"):

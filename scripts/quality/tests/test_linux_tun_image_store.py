@@ -100,6 +100,10 @@ class OriginalImageStoreControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_scope("extra")
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows refuses to unlink a path that the reader still holds open, so the symlink refusal cannot be reached",
+    )
     def test_symlink_and_capacity_are_refused_without_native_execution(self):
         self.run_scope("first")
         target = self.root / store.STORE_NAME / "p2wlan-daemon"
@@ -122,6 +126,10 @@ class OriginalImageStoreControls(unittest.TestCase):
             manifest = self.run_scope("separate-stat-APIs", shared=False)
         self.assertTrue(all(row["available"] for row in manifest["images"]))
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows cannot rename a file that the retention reader still holds open, so the path-swap race cannot be reproduced",
+    )
     def test_replacing_source_path_during_read_is_still_rejected(self):
         real_fstat = os.fstat
         calls = []

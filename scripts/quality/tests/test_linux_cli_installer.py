@@ -1,4 +1,5 @@
 import os
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[3]
 INSTALLER = ROOT / "scripts/install-linux-cli.sh"
 
 
+@unittest.skipUnless(
+    os.name == "posix",
+    "scripts/install-linux-cli.sh targets Linux/macOS; the MSYS shell on Windows rewrites paths and "
+    "arguments, so the assertions would not describe the installer's real behaviour",
+)
 class LinuxCLIInstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
