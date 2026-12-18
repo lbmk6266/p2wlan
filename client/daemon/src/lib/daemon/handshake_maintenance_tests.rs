@@ -379,4 +379,36 @@ mod maintenance_integration_tests {
         assert_eq!(retries.entries.len(), MAX_MAINTENANCE_RETRIES);
         assert!(retries.next_deadline().unwrap() > now);
     }
+
+    #[test]
+    fn responder_emergency_initiation_waits_for_consecutive_sessionless_scans() {
+        let now = Instant::now();
+        assert!(!responder_emergency_due(0, None, now));
+        assert!(!responder_emergency_due(
+            RESPONDER_EMERGENCY_SCANS - 1,
+            None,
+            now
+        ));
+        assert!(responder_emergency_due(RESPONDER_EMERGENCY_SCANS, None, now));
+    }
+
+    #[test]
+    fn responder_emergency_initiation_is_spaced_per_peer() {
+        let now = Instant::now();
+        assert!(!responder_emergency_due(
+            RESPONDER_EMERGENCY_SCANS + 5,
+            Some(now),
+            now
+        ));
+        assert!(!responder_emergency_due(
+            RESPONDER_EMERGENCY_SCANS + 5,
+            Some(now - (RESPONDER_EMERGENCY_INTERVAL - Duration::from_secs(1))),
+            now
+        ));
+        assert!(responder_emergency_due(
+            RESPONDER_EMERGENCY_SCANS + 5,
+            Some(now - RESPONDER_EMERGENCY_INTERVAL),
+            now
+        ));
+    }
 }

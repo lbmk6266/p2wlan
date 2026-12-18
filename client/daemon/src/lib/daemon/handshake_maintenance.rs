@@ -1,5 +1,40 @@
 include!("handshake_maintenance_retry.rs");
 
+/// A deterministic responder never starts a handshake.  If the designated
+/// initiator's own initiator path is stuck, the pair keeps a validated direct
+/// path while every business packet stays parked, and nothing in the responder
+/// can recover it.  After this many consecutive scans with no session at all
+/// the responder performs one bounded emergency initiation.
+const RESPONDER_EMERGENCY_SCANS: u32 = 3;
+
+/// Minimum spacing between emergency initiations for the same peer.  A healthy
+/// initiator retries every ten seconds, so this only fires after the peer has
+/// demonstrably stopped publishing.
+const RESPONDER_EMERGENCY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Consecutive sessionless scans observed for a peer this daemon answers for.
+#[derive(Default)]
+struct ResponderEmergencyState {
+    sessionless_scans: u32,
+    last_attempt: Option<Instant>,
+}
+
+/// Whether a responder may spend one initiation for a peer that has had no
+/// session for several consecutive scans, honouring the per-peer spacing.
+fn responder_emergency_due(
+    sessionless_scans: u32,
+    last_attempt: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if sessionless_scans < RESPONDER_EMERGENCY_SCANS {
+        return false;
+    }
+    match last_attempt {
+        Some(last) => now.duration_since(last) >= RESPONDER_EMERGENCY_INTERVAL,
+        None => true,
+    }
+}
+
 struct HandshakeMaintenanceContext {
     peers: Arc<PeerManager>,
     transport: WireGuardTransport,
@@ -114,6 +149,7 @@ async fn run_handshake_maintenance(ctx: HandshakeMaintenanceContext) {
 
     let mut retries = MaintenancePreparationRetries::default();
     let mut cleanups = MaintenanceProbeCleanups::default();
+    let mut emergency_peers: HashMap<String, ResponderEmergencyState> = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -154,13 +190,7 @@ async fn run_handshake_maintenance(ctx: HandshakeMaintenanceContext) {
         for conn in conns {
             if !conn.online {
                 retries.remove(&conn.node_id);
-                continue;
-            }
-            if matches!(
-                should_start_initiator_for_encoded_keys(&node_private_key, &conn.public_key),
-                Some(false)
-            ) {
-                retries.remove(&conn.node_id);
+                emergency_peers.remove(&conn.node_id);
                 continue;
             }
             let Some(peer_session_generation) = peers.peer_session_generation_sync(&conn.node_id)
@@ -170,6 +200,34 @@ async fn run_handshake_maintenance(ctx: HandshakeMaintenanceContext) {
             };
             let observed_at = Instant::now();
             let status = transport.session_status(&conn.node_id).await;
+            let designated_initiator = !matches!(
+                should_start_initiator_for_encoded_keys(&node_private_key, &conn.public_key),
+                Some(false)
+            );
+            // A deterministic responder never starts a handshake, so a peer
+            // whose own initiator path is stuck can leave this pair with no
+            // WireGuard session at all: both sides keep reporting a validated
+            // direct path while every business packet stays parked.  Count the
+            // scans in which nothing can carry the traffic; a responder with a
+            // live session, or one still waiting on its own answer, clears the
+            // count and is never allowed to break the role invariant.
+            let emergency = if designated_initiator {
+                emergency_peers.remove(&conn.node_id);
+                false
+            } else {
+                let sessionless = !status.has_active && !status.has_pending_responder;
+                let state = emergency_peers.entry(conn.node_id.clone()).or_default();
+                if sessionless {
+                    state.sessionless_scans = state.sessionless_scans.saturating_add(1);
+                } else {
+                    state.sessionless_scans = 0;
+                }
+                responder_emergency_due(state.sessionless_scans, state.last_attempt, observed_at)
+            };
+            if !designated_initiator && !emergency {
+                retries.remove(&conn.node_id);
+                continue;
+            }
             if status.has_pending_responder
                 || (status.has_active && !status.needs_rekey && !status.expired)
             {
@@ -226,7 +284,9 @@ async fn run_handshake_maintenance(ctx: HandshakeMaintenanceContext) {
                 continue;
             };
             let identity = NodeIdentity::from_private_key(private_key);
-            if !local_is_designated_handshake_initiator(&identity.public_key(), &peer_public) {
+            if !emergency
+                && !local_is_designated_handshake_initiator(&identity.public_key(), &peer_public)
+            {
                 retries.remove(&conn.node_id);
                 continue;
             }
@@ -283,6 +343,21 @@ async fn run_handshake_maintenance(ctx: HandshakeMaintenanceContext) {
                     &conn.node_id,
                     &session_id,
                     peer_session_generation,
+                );
+            }
+            if emergency {
+                if let Some(state) = emergency_peers.get_mut(&conn.node_id) {
+                    state.sessionless_scans = 0;
+                    state.last_attempt = Some(observed_at);
+                }
+                timeline.emit(
+                    "responder_emergency_initiation",
+                    None,
+                    Some("role_responder_sessionless"),
+                    Some(format!(
+                        "peer={} generation={handshake_generation} required_sessionless_scans={RESPONDER_EMERGENCY_SCANS}",
+                        conn.node_id
+                    )),
                 );
             }
             // Rekey reads only the committed tuple, never a live STUN gather
