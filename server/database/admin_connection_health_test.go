@@ -70,6 +70,65 @@ func hasHealthSignal(alert AdminConnectionHealthAlert, signal string) bool {
 	return false
 }
 
+func TestAdminConnectionHealthIgnoresReasonOnlyChurnAndStickyPreviousPath(t *testing.T) {
+	db, _, netID, devAID, devBID := setupTelemetryTestDB(t)
+	setHealthTestDevicesOnline(t, db, devAID, devBID)
+
+	// Initial committed direct path.
+	recordHealthObservation(t, db, devAID, devBID, netID, 1, strPtr("direct"), nil, "direct_committed", uint64Ptr(40))
+	// One real committed fallback direct -> relay.
+	recordHealthObservation(t, db, devAID, devBID, netID, 2, strPtr("relay"), strPtr("direct"), "direct_path_failed", uint64Ptr(90))
+
+	// The daemon keeps reporting its sticky previous path ("direct") while the
+	// active relay path is unchanged. Background probes, retries and relay
+	// health samples churn transition_reason every few seconds and must not be
+	// counted as path switches or active-path failures.
+	churnReasons := []string{
+		"direct_probe_started",
+		"direct_probe_failed",
+		"direct_retry_scheduled",
+		"direct_probe_failed",
+		"relay_health_observed",
+		"direct_probe_failed",
+		"direct_retry_scheduled",
+		"direct_probe_failed",
+	}
+	for i, reason := range churnReasons {
+		recordHealthObservation(
+			t, db, devAID, devBID, netID,
+			uint64(i+3), strPtr("relay"), strPtr("direct"), reason, uint64Ptr(95),
+		)
+	}
+
+	health, err := db.AdminConnectionHealth(AdminConnectionHealthFilter{WindowSeconds: 3600})
+	if err != nil {
+		t.Fatalf("AdminConnectionHealth: %v", err)
+	}
+	if health.Summary.RecentPathSwitches != 1 || health.Summary.RecentDirectFailures != 1 {
+		t.Fatalf("reason-only churn must not inflate transitions: %+v", health.Summary)
+	}
+	if health.Summary.FrequentSwitchingConnections != 0 || health.Summary.RepeatedFailureConnections != 0 {
+		t.Fatalf("reason-only churn must not create connection alerts: %+v", health.Summary)
+	}
+	if health.AlertsTotal != 0 || len(health.Alerts) != 0 {
+		t.Fatalf("healthy relay after one fallback must not alert: total=%d alerts=%+v", health.AlertsTotal, health.Alerts)
+	}
+
+	transitions, err := db.AdminConnectionTransitions(AdminConnectionTransitionFilter{ReportingDeviceID: devAID}, 100, "")
+	if err != nil {
+		t.Fatalf("AdminConnectionTransitions: %v", err)
+	}
+	if len(transitions.Items) != 2 {
+		t.Fatalf("expected only committed transitions, got %d: %+v", len(transitions.Items), transitions.Items)
+	}
+	newest := transitions.Items[0]
+	if newest.TransitionReason != "direct_path_failed" ||
+		newest.CurrentPath == nil || *newest.CurrentPath != "relay" ||
+		newest.PreviousPath == nil || *newest.PreviousPath != "direct" {
+		t.Fatalf("unexpected newest committed transition: %+v", newest)
+	}
+}
+
 func TestAdminConnectionHealthEmptyAndValidation(t *testing.T) {
 	db, _, _, _, _ := setupTelemetryTestDB(t)
 
@@ -169,7 +228,7 @@ func TestAdminConnectionHealthDerivesBoundedOperationalSignals(t *testing.T) {
 		"direct_committed",
 		"direct_path_failed",
 		"direct_committed",
-		"direct_probe_failed",
+		"direct_path_failed",
 	}
 	for i, path := range paths {
 		var previous *string

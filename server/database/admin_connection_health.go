@@ -184,7 +184,7 @@ WITH transition_stats AS (
 				AND previous_path <> current_path
 			THEN 1 ELSE 0 END), 0) AS recent_path_switches,
 		COALESCE(SUM(CASE
-			WHEN transition_reason IN ('direct_probe_failed', 'direct_path_failed')
+			WHEN transition_reason = 'direct_path_failed'
 			THEN 1 ELSE 0 END), 0) AS recent_direct_failures,
 		COALESCE(SUM(CASE
 			WHEN transition_reason = 'relay_path_failed'

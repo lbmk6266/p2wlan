@@ -371,30 +371,34 @@ func (db *DB) RecordPathObservations(
 			// registrationSeq > existing.RegistrationSeq falls through to ACCEPT
 		}
 
-		// Accepted: determine if a transition should be recorded. The long-term
-		// path-switch metric is intentionally narrower than transition history:
-		// only an observed Direct<->Relay change counts as a path switch.
+		// Accepted: determine if a transition should be recorded. A transition
+		// is a committed path or lifecycle change, never a reason-only change
+		// (background probes and relay health samples churn every few seconds
+		// while the active path is unchanged). The previous path of a committed
+		// transition is the server's prior authoritative path, not the client's
+		// sticky snapshot field.
 		var recordTransition bool
 		var pathSwitched bool
-		if !exists {
+		var transitionPrevPath *string
+		if !exists || ownerAdvanced {
 			recordTransition = true
 		} else {
 			existingCurrentPath := ""
 			if existing.CurrentPath.Valid {
 				existingCurrentPath = existing.CurrentPath.String
+				prev := existingCurrentPath
+				transitionPrevPath = &prev
 			}
 			incomingCurrentPath := ""
 			if currPath != nil {
 				incomingCurrentPath = *currPath
 			}
-			pathSwitched = !ownerAdvanced &&
-				existingCurrentPath != "" &&
+			pathSwitched = existingCurrentPath != "" &&
 				incomingCurrentPath != "" &&
 				existingCurrentPath != incomingCurrentPath
 
 			if existingCurrentPath != incomingCurrentPath ||
-				existing.Lifecycle != lifecycle ||
-				existing.TransitionReason != obsReason {
+				existing.Lifecycle != lifecycle {
 				recordTransition = true
 			}
 		}
@@ -419,7 +423,7 @@ func (db *DB) RecordPathObservations(
 				transID, reportingDeviceID, remoteID, networkID,
 				PathTelemetrySchemaVersion, registrationSeq, obs.ObservationRevision,
 				obs.NetworkGeneration, obs.PeerSessionGeneration, obs.RemoteCandidateEpoch,
-				lifecycle, currPath, prevPath, obsReason,
+				lifecycle, currPath, transitionPrevPath, obsReason,
 				selectedPathMTU, obs.ObservedAt, now,
 			)
 			if err != nil {

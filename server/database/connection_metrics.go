@@ -162,7 +162,7 @@ func connectionMetricDeltaForObservation(
 	}
 	if recordTransition {
 		switch reason {
-		case "direct_probe_failed", "direct_path_failed":
+		case "direct_path_failed":
 			delta.DirectFailures = 1
 		case "relay_path_failed":
 			delta.RelayFailures = 1
