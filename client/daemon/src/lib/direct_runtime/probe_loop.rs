@@ -53,8 +53,24 @@ async fn run_direct_probe_loop(
 
         for target in peers.direct_probe_targets_due(retry_after).await {
             let peer_id = target.peer_id;
-            let candidates = target.candidates;
-            let preferred_fast_candidates = target.preferred_fast_candidates;
+            let observers = stun_servers.read().await.clone();
+            let candidates: Vec<SocketAddr> = target
+                .candidates
+                .into_iter()
+                .filter(|endpoint| {
+                    !crate::udp::is_traversal_observer_endpoint(*endpoint, &observers)
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let preferred_fast_candidates: Vec<SocketAddr> = target
+                .preferred_fast_candidates
+                .into_iter()
+                .filter(|endpoint| {
+                    !crate::udp::is_traversal_observer_endpoint(*endpoint, &observers)
+                })
+                .collect();
             let remote_scatter_pool = target.remote_scatter_pool;
             let stable_remote_scatter = target.stable_remote_scatter;
             let birthday_plan = target.birthday_plan;

@@ -526,6 +526,14 @@ impl UdpTransport {
         peer_id: &str,
         observed_endpoint: SocketAddr,
     ) {
+        if self.is_traversal_observer_endpoint(observed_endpoint).await {
+            debug!(
+                peer_id = %peer_id,
+                observed_endpoint = %observed_endpoint,
+                "ignored peer-reflexive observation from configured traversal observer"
+            );
+            return;
+        }
         // A converged Direct peer needs no outbound peer-reflexive signal: the
         // relayed HTTP signal and the fast punch would only re-create
         // speculative traversal work on a path that is already confirmed.
@@ -608,6 +616,9 @@ impl UdpTransport {
         peer_id: &str,
         observed_endpoint: SocketAddr,
     ) {
+        if self.is_traversal_observer_endpoint(observed_endpoint).await {
+            return;
+        }
         // The reverse connectivity check only serves the Exploring/Validating
         // states: it probes the observed endpoint so the peer's pending probe
         // gets ACKed and encrypted validation can promote. Once Direct is

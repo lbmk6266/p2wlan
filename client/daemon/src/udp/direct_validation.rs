@@ -38,6 +38,17 @@ impl UdpTransport {
         generation: u64,
         remote_candidate_epoch: u64,
     ) -> DirectValidationSessionStart {
+        if self.is_traversal_observer_endpoint(endpoint).await {
+            debug!(target: "p2pnet_daemon::direct_validation",
+                event = "direct_validation_admission_rejected",
+                peer_id = %peer_id,
+                remote_endpoint = %endpoint,
+                generation,
+                reason_code = "traversal_observer_endpoint",
+                "direct validation admission rejected for configured traversal observer endpoint"
+            );
+            return DirectValidationSessionStart::IgnoredInactive;
+        }
         // Generation lookup + registry insertion must share the same epoch
         // boundary as `PeerManager::advance_*`: otherwise a scheduler could
         // read generation N, lose the race to an advance to N+1, then create

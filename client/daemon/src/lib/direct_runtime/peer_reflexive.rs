@@ -222,6 +222,22 @@ async fn run_peer_reflexive_signal_loop_with_owned_workers(
     loop {
         tokio::select! {
             observation = ingress.next() => {
+                if udp.is_traversal_observer_endpoint(observation.observed_endpoint).await {
+                    peers
+                        .record_direct_event(
+                            &observation.peer_id,
+                            "peer_reflexive_rejected",
+                            Some(observation.observed_endpoint),
+                            None,
+                            None,
+                            format!(
+                                "reason_code=traversal_observer_endpoint endpoint={}",
+                                observation.observed_endpoint
+                            ),
+                        )
+                        .await;
+                    continue;
+                }
                 // This is the second validation ingress.  It uses the exact
                 // same bounded scheduler registered by matched ACK handling;
                 // it is never allowed to spawn a validation task itself.

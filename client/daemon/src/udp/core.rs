@@ -475,6 +475,17 @@ impl UdpTransport {
         self
     }
 
+    /// Whether `endpoint` is one of the live STUN / UDP traversal observers.
+    /// Such infrastructure endpoints must never become peer-reflexive
+    /// candidates or direct-validation / probe targets.
+    pub(crate) async fn is_traversal_observer_endpoint(&self, endpoint: SocketAddr) -> bool {
+        let Some(observers) = self.traversal_observers.as_ref() else {
+            return false;
+        };
+        let observers = observers.read().await;
+        crate::udp::is_traversal_observer_endpoint(endpoint, &observers)
+    }
+
     /// Register the daemon-side direct-validation trigger (see the field
     /// docs).  Called once by the UDP direct task at setup.
     pub fn with_validation_trigger(
