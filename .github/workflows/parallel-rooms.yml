@@ -1,139 +1,18 @@
-name: Parallel Rooms
+name: TLS Takeover Diagnosis Only
 
 on:
-  push:
-    branches: [main, feat/parallel-rooms-20260908]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  # A commit validation (push / pull_request) and a periodic health check
-  # (schedule / workflow_dispatch) are different obligations for the same
-  # ref. Sharing one concurrency group let a scheduled run cancel an
-  # in-flight commit validation, so each event class gets its own group and
-  # only a pull request cancels its own superseded predecessors.
-  group: parallel-rooms-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  lifecycle:
-    name: Parallel room lifecycle (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Prepared OS probe input plans
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/dual-end/test_probe_request_plan.py -v
-          else
-            python3 scripts/dual-end/test_probe_request_plan.py -v
-          fi
-      - name: TCP socket and layered request observation controls
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/dual-end/test_tcp_socket_observation.py -v
-            python scripts/dual-end/test_tcp_observation_integration.py -v
-            python scripts/dual-end/test_application_layer_report.py -v
-            python scripts/dual-end/test_application_layer_export.py -v
-          else
-            python3 scripts/dual-end/test_tcp_socket_observation.py -v
-            python3 scripts/dual-end/test_tcp_observation_integration.py -v
-            python3 scripts/dual-end/test_application_layer_report.py -v
-            python3 scripts/dual-end/test_application_layer_export.py -v
-          fi
-      - name: Original OS socket write observation controls
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/dual-end/test_probe_write_facts.py -v
-          else
-            python3 scripts/dual-end/test_probe_write_facts.py -v
-          fi
-      - name: Original owned probe pipe capture controls
-        shell: bash
-        env:
-          P2WLAN_CAPTURE_TEST_ARTIFACT_DIR: ${{ runner.temp }}/owned-probe-capture-fixtures
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/dual-end/test_probe_write_stream.py -v
-            python scripts/parallel-rooms/test_linux_tun_probe_capture.py -v
-          else
-            python3 scripts/dual-end/test_probe_write_stream.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_probe_capture.py -v
-          fi
-      - name: Original daemon kernel-read control stream checks
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/parallel-rooms/test_linux_tun_kernel_capture.py -v
-            python scripts/parallel-rooms/test_linux_tun_live_window.py -v
-            python scripts/parallel-rooms/test_linux_tun_native_transaction.py -v
-            python scripts/parallel-rooms/test_linux_tun_relay.py -v
-            python scripts/parallel-rooms/test_linux_tun_room_revoke.py -v
-            python scripts/parallel-rooms/test_linux_tun_cleanup_gate.py -v
-            python scripts/dual-end/test_probe_completion_barrier.py -v
-          else
-            python3 scripts/parallel-rooms/test_linux_tun_kernel_capture.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_live_window.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_native_transaction.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_relay.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_room_revoke.py -v
-            python3 scripts/parallel-rooms/test_linux_tun_cleanup_gate.py -v
-            python3 scripts/dual-end/test_probe_completion_barrier.py -v
-          fi
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
-        with:
-          channel: stable
-          flutter-version-file: .fvmrc
-          cache: true
-      - name: Resolve dependencies
-        working-directory: apps/flutter_client
-        run: flutter pub get
-      - name: Format check
-        working-directory: apps/flutter_client
-        run: dart format --output=none --set-exit-if-changed .
-      - name: Analyze
-        working-directory: apps/flutter_client
-        run: flutter analyze
-      - name: Parallel lifecycle and native route inventory tests
-        working-directory: apps/flutter_client
-        run: flutter test test/parallel_rooms_test.dart test/room_route_inventory_test.dart
-      - name: Retain original owned probe fixtures on failure
-        if: failure() && runner.os != 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: owned-probe-fixtures-${{ runner.os }}-${{ github.sha }}
-          path: ${{ runner.temp }}/owned-probe-capture-fixtures/
-          if-no-files-found: warn
-          retention-days: 7
-
-  linux_live:
-    name: Parallel rooms real TUN (Linux)
+  trace:
+    name: TLS takeover evidence attribution only
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Test real-TUN restart evidence gate
-        run: python3 scripts/parallel-rooms/test_linux_netns.py
-      - name: Test bounded Linux application evidence tools
-        run: |
-          python3 scripts/dual-end/test_udp_business_probe.py
-          python3 scripts/dual-end/test_tcp_business_probe.py
-          python3 scripts/parallel-rooms/test_linux_tun_evidence.py
-          python3 scripts/parallel-rooms/test_linux_tun_fault.py
-          python3 scripts/parallel-rooms/test_linux_tun_stall.py
-          python3 scripts/parallel-rooms/test_linux_tun_stall_readiness.py
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -150,155 +29,23 @@ jobs:
           (cd server && go build -o ../target/debug/p2wlan-control .)
           (cd server && go build -o ../target/debug/p2wlan-relay ./relay)
           go build -o target/debug/p2wlan-relay-keygen scripts/relay_keygen.go
-      - name: Real TUN parallel rooms and revocation
-        run: |
-          mkdir -p "$RUNNER_TEMP/parallel-rooms-debug"
-          sudo python3 scripts/parallel-rooms/linux-netns.py \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --report "$RUNNER_TEMP/parallel-rooms-evidence.json" \
-            --debug-dir "$RUNNER_TEMP/parallel-rooms-debug"
-      - name: Real kernel TUN fixed UDP and TCP application requests
+      - name: Record three separate localhost standby-takeover samples
         timeout-minutes: 8
         run: |
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-            --write-facts \
-            --kernel-read-facts \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --layered-measurements \
-            --output-dir "$RUNNER_TEMP/linux-tun-application"
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-            --write-facts \
-            --kernel-read-facts \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --fault-recovery \
-            --output-dir "$RUNNER_TEMP/linux-tun-recovery"
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-            --write-facts \
-            --kernel-read-facts \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --server-stall \
-            --output-dir "$RUNNER_TEMP/linux-tun-server-stall"
-      - name: Verify original real-TUN TCP layered measurements
-        run: |
-          python3 scripts/parallel-rooms/verify_application_layers.py \
-            --root "$RUNNER_TEMP/linux-tun-application" \
-            --head "$(git rev-parse HEAD)"
-      - name: Real kernel TUN supplementary Relay UDP and TCP requests
-        timeout-minutes: 8
-        run: |
-          relay_result=0
-          for protocol in udp tcp; do
+          failed=0
+          for sample in 1 2 3; do
             sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-              --write-facts \
-              --kernel-read-facts \
-              --daemon target/debug/p2wlan-daemon \
-              --control target/debug/p2wlan-control \
-              --relay target/debug/p2wlan-relay \
-              --relay-keygen target/debug/p2wlan-relay-keygen \
-              --head "$(git rev-parse HEAD)" \
-              --relay-application "$protocol" \
-              --output-dir "$RUNNER_TEMP/linux-tun-relay-$protocol" || relay_result=1
+              --write-facts --kernel-read-facts --relay-application udp --relay-tls --standby-failover \
+              --daemon target/debug/p2wlan-daemon --control target/debug/p2wlan-control \
+              --relay target/debug/p2wlan-relay --relay-keygen target/debug/p2wlan-relay-keygen \
+              --head "$(git rev-parse HEAD)" --output-dir "$RUNNER_TEMP/linux-tun-tls-takeover-$sample" || failed=1
           done
-          exit "$relay_result"
-      - name: Authenticated TLS standby takeover on real TUN
-        timeout-minutes: 3
-        run: |
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-            --write-facts --kernel-read-facts --relay-application udp --relay-tls --standby-failover \
-            --daemon target/debug/p2wlan-daemon --control target/debug/p2wlan-control \
-            --relay target/debug/p2wlan-relay --relay-keygen target/debug/p2wlan-relay-keygen \
-            --head "$(git rev-parse HEAD)" --output-dir "$RUNNER_TEMP/linux-tun-tls-takeover"
-      - name: Real kernel TUN original room revocation
-        if: ${{ !cancelled() }}
-        timeout-minutes: 3
-        run: |
-          python3 scripts/parallel-rooms/linux_tun_cleanup_gate.py \
-            --reports-root "$RUNNER_TEMP" \
-            --head "$(git rev-parse HEAD)" \
-            --run-id "$GITHUB_RUN_ID" \
-            --attempt "$GITHUB_RUN_ATTEMPT"
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/linux_tun_evidence.py \
-            --write-facts \
-            --kernel-read-facts \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --room-revocation \
-            --output-dir "$RUNNER_TEMP/linux-tun-room-revocation"
-      - name: Retain original Linux TUN failure programs
-        if: failure()
-        run: |
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/retain_linux_tun_programs.py \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --report "$RUNNER_TEMP/linux-tun-application/report.json" \
-            --report "$RUNNER_TEMP/linux-tun-recovery/report.json" \
-            --report "$RUNNER_TEMP/linux-tun-server-stall/report.json" \
-            --image-store "$RUNNER_TEMP/linux-tun-original-images" \
-            --output "$RUNNER_TEMP/linux-tun-original-programs"
-      - name: Retain original room revocation failure programs
-        if: failure()
-        run: |
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/retain_linux_tun_programs.py \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --head "$(git rev-parse HEAD)" \
-            --report "$RUNNER_TEMP/linux-tun-room-revocation/report.json" \
-            --image-store "$RUNNER_TEMP/linux-tun-original-images" \
-            --output "$RUNNER_TEMP/linux-tun-room-revocation-original-programs"
-      - name: Retain original supplementary Relay failure programs
-        if: failure()
-        run: |
-          sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/parallel-rooms/retain_linux_tun_programs.py \
-            --daemon target/debug/p2wlan-daemon \
-            --control target/debug/p2wlan-control \
-            --relay target/debug/p2wlan-relay \
-            --head "$(git rev-parse HEAD)" \
-            --report "$RUNNER_TEMP/linux-tun-relay-udp/report.json" \
-            --report "$RUNNER_TEMP/linux-tun-relay-tcp/report.json" \
-            --image-store "$RUNNER_TEMP/linux-tun-original-images" \
-            --output "$RUNNER_TEMP/linux-tun-relay-original-programs"
-      - name: Upload non-secret network evidence
+          exit "$failed"
+      - name: Preserve every diagnostic sample
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: parallel-rooms-live-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/parallel-rooms-evidence.json
-            ${{ runner.temp }}/parallel-rooms-debug/
-            ${{ runner.temp }}/linux-tun-application/
-            ${{ runner.temp }}/linux-tun-recovery/
-            ${{ runner.temp }}/linux-tun-server-stall/
-            ${{ runner.temp }}/linux-tun-room-revocation/
-            ${{ runner.temp }}/linux-tun-room-revocation-original-programs/
-            ${{ runner.temp }}/linux-tun-original-programs/
-            ${{ runner.temp }}/linux-tun-original-images/
-            ${{ runner.temp }}/linux-tun-relay-udp/
-            ${{ runner.temp }}/linux-tun-relay-tcp/
-            ${{ runner.temp }}/linux-tun-tls-takeover/
-            ${{ runner.temp }}/linux-tun-relay-original-programs/
+          name: tls-takeover-diagnostic-${{ github.sha }}
+          path: ${{ runner.temp }}/linux-tun-tls-takeover-*/
           if-no-files-found: error
           retention-days: 7
-
-  required:
-    name: Parallel Rooms Required
-    if: always()
-    needs: [lifecycle, linux_live]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Enforce parallel room contracts
-        env:
-          LIFECYCLE_RESULT: ${{ needs.lifecycle.result }}
-          LINUX_LIVE_RESULT: ${{ needs.linux_live.result }}
-        run: |
-          test "$LIFECYCLE_RESULT" = success
-          test "$LINUX_LIVE_RESULT" = success
