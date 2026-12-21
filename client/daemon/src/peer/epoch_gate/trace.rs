@@ -153,6 +153,7 @@ struct Refusal {
     returned: Option<u64>,
     holder: Option<Holder>,
     async_lock_calls_inflight: Option<(u64, u64)>,
+    async_lock_poll_phases: Option<(AsyncLockPollPhases, AsyncLockPollPhases)>,
     last_completed: Option<CompletedInterval>,
     release_observation: Option<ReleaseObservation>,
     completion_claimed: AtomicBool,
@@ -166,6 +167,7 @@ pub(super) struct Trace {
     active: AtomicBool,
     next: AtomicU64,
     async_locks_inflight: AtomicU64,
+    async_lock_phases: [AtomicU64; 3],
     current: AtomicU64,
     site: AtomicU8,
     line: AtomicU32,
@@ -182,11 +184,50 @@ pub(super) struct Trace {
     release_observation: ReleaseObservationSlot,
 }
 
-pub(super) struct InflightAsyncLock<'a>(&'a AtomicU64);
+#[derive(Clone, Copy, serde::Serialize)]
+pub(super) struct AsyncLockPollPhases {
+    polling: u64,
+    pending: u64,
+    ready_before_guard_publication: u64,
+}
+
+pub(super) struct InflightAsyncLock<'a> {
+    trace: &'a Trace,
+    phase: Option<usize>,
+}
+
+impl InflightAsyncLock<'_> {
+    fn transition(&mut self, next: Option<usize>) {
+        if self.phase == next {
+            return;
+        }
+        if let Some(previous) = self.phase {
+            self.trace.async_lock_phases[previous].fetch_sub(1, Ordering::Relaxed);
+        }
+        if let Some(next) = next {
+            self.trace.async_lock_phases[next].fetch_add(1, Ordering::Relaxed);
+        }
+        self.phase = next;
+    }
+
+    pub(super) async fn poll_original<F: std::future::Future>(&mut self, lock: F) -> F::Output {
+        let mut lock = std::pin::pin!(lock);
+        std::future::poll_fn(|cx| {
+            self.transition(Some(0));
+            let result = lock.as_mut().poll(cx);
+            self.transition(Some(if result.is_pending() { 1 } else { 2 }));
+            result
+        })
+        .await
+    }
+}
 
 impl Drop for InflightAsyncLock<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.transition(None);
+        self.trace
+            .async_locks_inflight
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -199,6 +240,7 @@ impl Trace {
             active: AtomicBool::new(true),
             next: AtomicU64::new(1),
             async_locks_inflight: AtomicU64::new(0),
+            async_lock_phases: std::array::from_fn(|_| AtomicU64::new(0)),
             current: AtomicU64::new(0),
             site: AtomicU8::new(0),
             line: AtomicU32::new(0),
@@ -226,11 +268,23 @@ impl Trace {
             return None;
         }
         self.async_locks_inflight.fetch_add(1, Ordering::Relaxed);
-        Some(InflightAsyncLock(&self.async_locks_inflight))
+        Some(InflightAsyncLock {
+            trace: self,
+            phase: None,
+        })
     }
 
     pub(super) fn async_lock_inflight_count(&self) -> u64 {
         self.async_locks_inflight.load(Ordering::Relaxed)
+    }
+
+    // Separate observation loads; not an atomic census, waiter identity, or proof of a permit.
+    pub(super) fn async_lock_poll_phases(&self) -> AsyncLockPollPhases {
+        AsyncLockPollPhases {
+            polling: self.async_lock_phases[0].load(Ordering::Relaxed),
+            pending: self.async_lock_phases[1].load(Ordering::Relaxed),
+            ready_before_guard_publication: self.async_lock_phases[2].load(Ordering::Relaxed),
+        }
     }
 
     pub(super) fn acquired(&self, site: Site) -> Option<u64> {
@@ -278,7 +332,7 @@ impl Trace {
     }
     #[cfg(test)]
     fn refused(&self, context: EpochTryContext, started: Option<u64>, returned: Option<u64>) {
-        self.refused_observed(context, started, returned, None);
+        self.refused_observed(context, started, returned, None, None);
     }
 
     pub(super) fn refused_observed(
@@ -287,6 +341,7 @@ impl Trace {
         started: Option<u64>,
         returned: Option<u64>,
         async_lock_calls_inflight: Option<(u64, u64)>,
+        async_lock_poll_phases: Option<(AsyncLockPollPhases, AsyncLockPollPhases)>,
     ) {
         let (claimed, first) = if let Some(ordinal) = context.read_peer_input_ordinal {
             if ordinal == 0 || context.first_read_ordinal != 0 {
@@ -312,6 +367,7 @@ impl Trace {
             returned: returned.filter(|n| *n != 0),
             holder,
             async_lock_calls_inflight,
+            async_lock_poll_phases,
             last_completed: self.last.observed_completed(),
             release_observation: self.release_observation.try_snapshot(),
             completion_claimed: AtomicBool::new(false),
@@ -453,6 +509,7 @@ impl Trace {
             holder,
             holder_interval_covers_failed_try: covers,
             async_lock_calls_inflight_around_failed_try: first.async_lock_calls_inflight,
+            async_lock_poll_phases_around_failed_try: first.async_lock_poll_phases,
             last_completed_holder,
             last_completed_holder_interval_covers_failed_try,
             release_after_unlock_observation,
@@ -523,6 +580,7 @@ pub(crate) struct EpochRefusalSnapshot {
     // Not queue membership, interval continuity, or proof of a holder.
     #[serde(skip_serializing_if = "Option::is_none")]
     async_lock_calls_inflight_around_failed_try: Option<(u64, u64)>,
+    async_lock_poll_phases_around_failed_try: Option<(AsyncLockPollPhases, AsyncLockPollPhases)>,
     // A separate bounded observation; it never replaces the first holder.
     last_completed_holder: Option<EpochHolderSnapshot>,
     last_completed_holder_interval_covers_failed_try: bool,
