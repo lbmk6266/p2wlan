@@ -90,13 +90,17 @@ impl NetworkEpochGate {
     }
 
     pub(super) async fn lock_for(&self, caller: EpochLockCaller) -> NetworkEpochGuard<'_> {
-        // Observation only: count polled async lock calls through guard
-        // publication, without polling or changing the actual lock future.
+        // Once per executor poll, observe the untouched original future.
+        // Never self-wake, queue an extra waiter, or add a retry.
         #[cfg(any(target_os = "linux", all(unix, test)))]
-        let _inflight = self
+        if let Some(mut inflight) = self
             .trace
             .get()
-            .and_then(|trace| trace.async_lock_inflight());
+            .and_then(|trace| trace.async_lock_inflight())
+        {
+            let held = inflight.poll_original(self.inner.lock()).await;
+            return self.wrap(held, caller.0);
+        }
         self.wrap(self.inner.lock().await, caller.0)
     }
 
@@ -135,15 +139,23 @@ impl NetworkEpochGate {
                 .map(|trace| (trace, context))
         });
         let before = observed.map(|(trace, _)| trace.async_lock_inflight_count());
+        let before_phases = observed.map(|(trace, _)| trace.async_lock_poll_phases());
         let started = observed.and_then(|_| trace::now_ns());
         let result = self.inner.try_lock(); // The one original actual try.
         let returned = observed.and_then(|_| trace::now_ns());
         let after = observed.map(|(trace, _)| trace.async_lock_inflight_count());
+        let after_phases = observed.map(|(trace, _)| trace.async_lock_poll_phases());
         match result {
             Ok(guard) => Ok(self.wrap(guard, site)),
             Err(error) => {
                 if let Some((trace, context)) = observed {
-                    trace.refused_observed(context, started, returned, before.zip(after));
+                    trace.refused_observed(
+                        context,
+                        started,
+                        returned,
+                        before.zip(after),
+                        before_phases.zip(after_phases),
+                    );
                 }
                 Err(error)
             }
