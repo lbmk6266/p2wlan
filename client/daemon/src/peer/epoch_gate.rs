@@ -96,7 +96,7 @@ impl NetworkEpochGate {
         if let Some(mut inflight) = self
             .trace
             .get()
-            .and_then(|trace| trace.async_lock_inflight())
+            .and_then(|trace| trace.async_lock_inflight(caller.0))
         {
             let held = inflight.poll_original(self.inner.lock()).await;
             return self.wrap(held, caller.0);

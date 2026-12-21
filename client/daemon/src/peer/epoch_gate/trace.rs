@@ -168,6 +168,7 @@ pub(super) struct Trace {
     next: AtomicU64,
     async_locks_inflight: AtomicU64,
     async_lock_phases: [AtomicU64; 3],
+    async_sites: [AtomicU64; 8],
     current: AtomicU64,
     site: AtomicU8,
     line: AtomicU32,
@@ -189,11 +190,20 @@ pub(super) struct AsyncLockPollPhases {
     polling: u64,
     pending: u64,
     ready_before_guard_publication: u64,
+    pending_sites_sample: [Option<PendingSite>; 8],
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+struct PendingSite {
+    source: &'static str,
+    source_line: u32,
 }
 
 pub(super) struct InflightAsyncLock<'a> {
     trace: &'a Trace,
     phase: Option<usize>,
+    slot: Option<usize>,
+    site_word: u64,
 }
 
 impl InflightAsyncLock<'_> {
@@ -206,6 +216,11 @@ impl InflightAsyncLock<'_> {
         }
         if let Some(next) = next {
             self.trace.async_lock_phases[next].fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(slot) = self.slot {
+            // Keep the slot occupied across transitions; 1 marks Pending.
+            let pending = u64::from(next == Some(1));
+            self.trace.async_sites[slot].store(self.site_word | pending, Ordering::Release);
         }
         self.phase = next;
     }
@@ -225,6 +240,9 @@ impl InflightAsyncLock<'_> {
 impl Drop for InflightAsyncLock<'_> {
     fn drop(&mut self) {
         self.transition(None);
+        if let Some(slot) = self.slot {
+            self.trace.async_sites[slot].store(0, Ordering::Release);
+        }
         self.trace
             .async_locks_inflight
             .fetch_sub(1, Ordering::Relaxed);
@@ -241,6 +259,7 @@ impl Trace {
             next: AtomicU64::new(1),
             async_locks_inflight: AtomicU64::new(0),
             async_lock_phases: std::array::from_fn(|_| AtomicU64::new(0)),
+            async_sites: std::array::from_fn(|_| AtomicU64::new(0)),
             current: AtomicU64::new(0),
             site: AtomicU8::new(0),
             line: AtomicU32::new(0),
@@ -263,14 +282,23 @@ impl Trace {
     pub(super) fn accepts(&self, context: &EpochTryContext) -> bool {
         self.live() && context.capture_owner == self.owner && context.capture_id == self.capture_id
     }
-    pub(super) fn async_lock_inflight(&self) -> Option<InflightAsyncLock<'_>> {
+    pub(super) fn async_lock_inflight(&self, site: Site) -> Option<InflightAsyncLock<'_>> {
         if !self.live() {
             return None;
         }
         self.async_locks_inflight.fetch_add(1, Ordering::Relaxed);
+        // This observation may lose samples when all slots are occupied.
+        // It never decides lock admission, waiting, or state.
+        let site_word = (1 << 41) | (u64::from(site.code) << 33) | (u64::from(site.line) << 1);
+        let slot = self.async_sites.iter().position(|word| {
+            word.compare_exchange(0, site_word, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        });
         Some(InflightAsyncLock {
             trace: self,
             phase: None,
+            slot,
+            site_word,
         })
     }
 
@@ -284,6 +312,19 @@ impl Trace {
             polling: self.async_lock_phases[0].load(Ordering::Relaxed),
             pending: self.async_lock_phases[1].load(Ordering::Relaxed),
             ready_before_guard_publication: self.async_lock_phases[2].load(Ordering::Relaxed),
+            pending_sites_sample: std::array::from_fn(|i| {
+                let word = self.async_sites[i].load(Ordering::Acquire);
+                (word & 1 == 1).then(|| {
+                    let site = Site {
+                        code: ((word >> 33) & 0xff) as u8,
+                        line: (word >> 1) as u32,
+                    };
+                    PendingSite {
+                        source: site.name(),
+                        source_line: site.line,
+                    }
+                })
+            }),
         }
     }
 

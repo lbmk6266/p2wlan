@@ -225,7 +225,8 @@ async fn epoch_trace_fifo_handoff_observes_inflight_without_a_holder_claim() {
     drop(cancelled);
     assert_eq!(gate.trace.get().unwrap().async_lock_inflight_count(), 0);
 
-    let mut waiting = Box::pin(gate.lock());
+    let site = Site { code: 2, line: 270 };
+    let mut waiting = Box::pin(gate.lock_for(crate::peer::epoch_gate::EpochLockCaller(site)));
     assert!(matches!(waiting.as_mut().poll(&mut cx), Poll::Pending));
     drop(held);
     assert!(gate.try_lock_original(Some(labels(99))).is_err());
@@ -244,6 +245,15 @@ async fn epoch_trace_fifo_handoff_observes_inflight_without_a_holder_claim() {
         observed["async_lock_poll_phases_around_failed_try"][1]["ready_before_guard_publication"],
         0
     );
+    for phase in observed["async_lock_poll_phases_around_failed_try"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(
+            phase["pending_sites_sample"][0],
+            serde_json::json!({"source":"outbound_fast_path","source_line":270})
+        );
+    }
     let Poll::Ready(held) = waiting.as_mut().poll(&mut cx) else {
         panic!("original FIFO call did not acquire after release")
     };
@@ -257,7 +267,12 @@ async fn epoch_trace_fifo_handoff_observes_inflight_without_a_holder_claim() {
 async fn epoch_trace_identifies_ready_before_holder_metadata_publication() {
     let gate = Arc::new(NetworkEpochGate::new(()));
     let lease = gate.capture_diagnostics(7, [1; 16], Instant::now() + Duration::from_secs(30));
-    let mut inflight = gate.trace.get().unwrap().async_lock_inflight().unwrap();
+    let mut inflight = gate
+        .trace
+        .get()
+        .unwrap()
+        .async_lock_inflight(Site::caller())
+        .unwrap();
     // Hold the real guard in the interval after its original future resolved,
     // before wrap() publishes it. No synthetic acquisition result.
     let held = inflight.poll_original(gate.inner.lock()).await;
@@ -268,8 +283,8 @@ async fn epoch_trace_identifies_ready_before_holder_metadata_publication() {
     assert_eq!(
         state["async_lock_poll_phases_around_failed_try"],
         serde_json::json!([
-            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1},
-            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1},
+            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1, "pending_sites_sample": [null, null, null, null, null, null, null, null]},
+            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1, "pending_sites_sample": [null, null, null, null, null, null, null, null]},
         ])
     );
     drop(inflight);
