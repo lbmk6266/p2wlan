@@ -236,6 +236,14 @@ async fn epoch_trace_fifo_handoff_observes_inflight_without_a_holder_claim() {
         observed["async_lock_calls_inflight_around_failed_try"],
         serde_json::json!([1, 1])
     );
+    assert_eq!(
+        observed["async_lock_poll_phases_around_failed_try"][0]["pending"],
+        1
+    );
+    assert_eq!(
+        observed["async_lock_poll_phases_around_failed_try"][1]["ready_before_guard_publication"],
+        0
+    );
     let Poll::Ready(held) = waiting.as_mut().poll(&mut cx) else {
         panic!("original FIFO call did not acquire after release")
     };
@@ -243,4 +251,29 @@ async fn epoch_trace_fifo_handoff_observes_inflight_without_a_holder_claim() {
     assert_eq!(gate.trace.get().unwrap().async_lock_inflight_count(), 0);
     assert!(gate.try_lock().is_ok());
     assert_eq!(snapshot(&lease), observed);
+}
+
+#[tokio::test]
+async fn epoch_trace_identifies_ready_before_holder_metadata_publication() {
+    let gate = Arc::new(NetworkEpochGate::new(()));
+    let lease = gate.capture_diagnostics(7, [1; 16], Instant::now() + Duration::from_secs(30));
+    let mut inflight = gate.trace.get().unwrap().async_lock_inflight().unwrap();
+    // Hold the real guard in the interval after its original future resolved,
+    // before wrap() publishes it. No synthetic acquisition result.
+    let held = inflight.poll_original(gate.inner.lock()).await;
+    assert!(gate.try_lock_original(Some(labels(19))).is_err());
+    let state = snapshot(&lease);
+    assert!(state["holder"].is_null());
+    assert_eq!(state["holder_interval_covers_failed_try"], false);
+    assert_eq!(
+        state["async_lock_poll_phases_around_failed_try"],
+        serde_json::json!([
+            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1},
+            {"polling": 0, "pending": 0, "ready_before_guard_publication": 1},
+        ])
+    );
+    drop(inflight);
+    drop(held);
+    assert!(gate.try_lock().is_ok());
+    assert_eq!(snapshot(&lease), state);
 }
