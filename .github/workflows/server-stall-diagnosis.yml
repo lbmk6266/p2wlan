@@ -81,6 +81,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-stall-official-sequence-${{ github.sha }}
-          path: ${{ runner.temp }}/linux-tun-server-stall/
+          path: |
+            ${{ runner.temp }}/linux-tun-application/
+            ${{ runner.temp }}/linux-tun-recovery/
+            ${{ runner.temp }}/linux-tun-server-stall/
           if-no-files-found: error
           retention-days: 7
