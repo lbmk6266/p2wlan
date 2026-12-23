@@ -81,19 +81,24 @@ async fn resolve_stun_specs_with_pending(
                     pending_specs: vec![spec],
                 });
             }
-            Ok(Err(err)) if using_defaults => {
+            Ok(Err(err)) if !is_host_port_spec(&spec) => {
+                return Err(DaemonError::Config(format!(
+                    "invalid or unresolved STUN server '{spec}': {err}"
+                )));
+            }
+            Ok(Err(err)) => {
+                let label = if using_defaults {
+                    "Default STUN server"
+                } else {
+                    "STUN server"
+                };
                 warn!(
-                    "Default STUN server {spec} could not be resolved: {err}; retaining source for background retry"
+                    "{label} {spec} could not be resolved: {err}; retaining source for background retry"
                 );
                 return Ok(StunResolution {
                     resolved: Vec::new(),
                     pending_specs: vec![spec],
                 });
-            }
-            Ok(Err(err)) => {
-                return Err(DaemonError::Config(format!(
-                    "invalid or unresolved STUN server '{spec}': {err}"
-                )));
             }
         };
         if addrs.is_empty() {
@@ -131,6 +136,16 @@ fn is_stun_clear_value(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "none" | "off" | "false" | "clear" | "unset" | "disable" | "disabled"
     )
+}
+
+/// Check that a spec has `host:port` syntax. Malformed values are treated as
+/// configuration errors; valid host:port values that fail DNS lookup are kept
+/// in `pending_specs` for background retry.
+fn is_host_port_spec(value: &str) -> bool {
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty() && port.parse::<u16>().is_ok()
 }
 
 /// Exponential backoff for pending STUN DNS retries, starting at 3s and
