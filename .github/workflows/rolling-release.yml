@@ -124,6 +124,10 @@ jobs:
   publish-rolling:
     name: Publish rolling release and download page
     needs: build
+    # A single platform runner (typically macOS) can be queued or cancelled
+    # for a long time. Publish the successfully built rolling packages instead
+    # of blocking the entire channel; the next run will restore the full set.
+    if: needs.build.result == 'success' || needs.build.result == 'failure'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -174,11 +178,13 @@ jobs:
           (root / 'ROLLING-MANIFEST.json').write_text(
               json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
           )
+          platforms = ', '.join(sorted({item['name'].split('-')[1] for item in files}))
           lines = [
               '# P2WLAN Rolling Build',
               '',
               f"- Commit: `{manifest['short_commit']}` ({manifest['commit']})",
               f"- Built at: {manifest['built_at']}",
+              f"- Platforms in this build: {platforms}",
               '- Channel: prerelease rolling build, updated on every main push',
               '- Download page: https://lbmk6266.github.io/p2wlan/',
               '',
