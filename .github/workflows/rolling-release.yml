@@ -20,6 +20,10 @@ jobs:
   build:
     name: Build rolling ${{ matrix.platform }}-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
+    # macOS hosted runners are frequently queued or cancelled. Treat macOS as
+    # an optional platform so Windows/Linux rolling builds always publish;
+    # macOS packages are included automatically whenever those builds succeed.
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +35,7 @@ jobs:
             bin_ext: .exe
             archive: zip
             cross_packages: ""
+            optional: false
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux
@@ -38,6 +43,7 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: ""
+            optional: false
           - os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             platform: linux
@@ -45,6 +51,7 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: gcc-aarch64-linux-gnu
+            optional: false
           - os: macos-15
             target: aarch64-apple-darwin
             platform: macos
@@ -52,6 +59,7 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: ""
+            optional: true
           - os: macos-15
             target: x86_64-apple-darwin
             platform: macos
@@ -59,6 +67,7 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: ""
+            optional: true
     env:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
       CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
@@ -124,10 +133,9 @@ jobs:
   publish-rolling:
     name: Publish rolling release and download page
     needs: build
-    # A single platform runner (typically macOS) can be queued or cancelled
-    # for a long time. Publish the successfully built rolling packages instead
-    # of blocking the entire channel; the next run will restore the full set.
-    if: needs.build.result == 'success' || needs.build.result == 'failure'
+    # Publish whatever the build matrix produced; macOS builds are optional
+    # and may be cancelled by GitHub while their hosted runners are congested.
+    if: always() && needs.build.result != 'skipped'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
