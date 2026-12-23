@@ -160,11 +160,7 @@ pub fn build_tls_connector(ca_cert_path: Option<&PathBuf>) -> Result<TlsConnecto
 pub(crate) fn build_client_tls(
     ca_cert_path: Option<&PathBuf>,
 ) -> Result<rustls::ClientConfig, RelayError> {
-    let roots = relay_roots(
-        rustls_native_certs::load_native_certs(),
-        true,
-        ca_cert_path,
-    )?;
+    let roots = relay_roots(rustls_native_certs::load_native_certs(), true, ca_cert_path)?;
     Ok(client_config(roots))
 }
 

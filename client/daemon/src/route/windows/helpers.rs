@@ -41,8 +41,7 @@ fn windows_get_route_aliases(destination_prefix: &str) -> crate::Result<Vec<Stri
     };
     use windows_sys::Win32::Networking::WinSock::AF_INET;
 
-    let Some((expected_network, expected_prefix)) =
-        windows_parse_ipv4_prefix(destination_prefix)
+    let Some((expected_network, expected_prefix)) = windows_parse_ipv4_prefix(destination_prefix)
     else {
         return Err(crate::DaemonError::Network(format!(
             "invalid IPv4 destination prefix for Windows route query: {destination_prefix}"
@@ -72,10 +71,7 @@ fn windows_get_route_aliases(destination_prefix: &str) -> crate::Result<Vec<Stri
         if (*table.0).NumEntries == 0 {
             &[][..]
         } else {
-            std::slice::from_raw_parts(
-                (*table.0).Table.as_ptr(),
-                (*table.0).NumEntries as usize,
-            )
+            std::slice::from_raw_parts((*table.0).Table.as_ptr(), (*table.0).NumEntries as usize)
         }
     };
     let mut interface_indices = Vec::new();
@@ -87,24 +83,18 @@ fn windows_get_route_aliases(destination_prefix: &str) -> crate::Result<Vec<Stri
         }
         // SOCKADDR_IN.sin_addr is stored in network byte order.
         let dest_bytes = unsafe {
-            std::slice::from_raw_parts(
-                (&row.DestinationPrefix.Prefix.Ipv4.sin_addr as *const _).cast::<u8>(),
-                4,
-            )
+            let addr_ptr: *const u8 =
+                std::ptr::addr_of!(row.DestinationPrefix.Prefix.Ipv4.sin_addr).cast();
+            std::slice::from_raw_parts(addr_ptr, 4)
         };
-        let destination = Ipv4Addr::new(
-            dest_bytes[0],
-            dest_bytes[1],
-            dest_bytes[2],
-            dest_bytes[3],
-        );
+        let destination = Ipv4Addr::new(dest_bytes[0], dest_bytes[1], dest_bytes[2], dest_bytes[3]);
         if destination == expected_network && !interface_indices.contains(&row.InterfaceIndex) {
             interface_indices.push(row.InterfaceIndex);
         }
     }
     drop(table);
 
-    let mut aliases = Vec::new();
+    let mut aliases: Vec<String> = Vec::new();
     for index in interface_indices {
         if let Some(alias) = windows_interface_alias_for_index(index) {
             if !aliases
@@ -242,22 +232,21 @@ fn windows_icmp_echo_firewall_script(destination_prefix: &str, interface: &str) 
 fn windows_ensure_icmp_echo_firewall_rule(destination_prefix: &str, interface: &str) {
     let script = windows_icmp_echo_firewall_script(destination_prefix, interface);
     let cidr = destination_prefix.to_string();
-    let interface = interface.to_string();
+    let worker_interface = interface.to_string();
     if let Err(err) = std::thread::Builder::new()
         .name("p2wlan-icmp-firewall".into())
         .spawn(move || {
-            let output =
-                windows_powershell_output(&script, std::time::Duration::from_secs(8));
+            let output = windows_powershell_output(&script, std::time::Duration::from_secs(8));
             match output {
                 Ok(output) if output.status.success() => {
                     info!(
-                        "Windows firewall rule ensured for ICMPv4 echo on {interface} ({cidr})"
+                        "Windows firewall rule ensured for ICMPv4 echo on {worker_interface} ({cidr})"
                     );
                 }
                 Ok(output) => {
                     warn!(
                         event = "overlay_icmp_firewall_failed",
-                        interface,
+                        interface = worker_interface,
                         cidr,
                         "Could not ensure Windows firewall ICMPv4 echo rule: {}",
                         powershell_failure_detail(&output)
@@ -266,7 +255,7 @@ fn windows_ensure_icmp_echo_firewall_rule(destination_prefix: &str, interface: &
                 Err(err) => {
                     warn!(
                         event = "overlay_icmp_firewall_failed",
-                        interface,
+                        interface = worker_interface,
                         cidr,
                         "Could not run Windows firewall ICMPv4 echo rule command: {err}"
                     );

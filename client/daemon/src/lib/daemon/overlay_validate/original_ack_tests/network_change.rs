@@ -10,6 +10,7 @@ fn context(
     shutdown_rx: watch::Receiver<bool>,
     network_rx: tokio::sync::broadcast::Receiver<AndroidNetworkChangeHint>,
 ) -> Result<UdpDirectTaskContext, String> {
+    let (stun_updated_tx, stun_updated_rx) = tokio::sync::watch::channel(0u64);
     Ok(UdpDirectTaskContext {
         udp_bind: "127.0.0.1:0"
             .parse()
@@ -39,6 +40,9 @@ fn context(
         stun_server_specs: vec!["off".into()],
         udp_observer_specs: Vec::new(),
         runtime_stun_servers: Arc::new(RwLock::new(Vec::new())),
+        stun_updated_tx,
+        stun_updated_rx,
+        stun_pending_tx: tokio::sync::mpsc::unbounded_channel().0,
         stun_timeout: Duration::from_millis(10),
         udp_advertise: None,
         upnp_enabled: false,

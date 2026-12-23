@@ -244,9 +244,7 @@ async fn test_pending_stun_retry_loop_updates_runtime_and_notifies() {
         max_backoff: Duration::from_millis(20),
     };
     let worker = tokio::spawn(super::run_pending_stun_retry_loop(ctx));
-    pending_tx
-        .send(vec!["localhost:3478".to_string()])
-        .unwrap();
+    pending_tx.send(vec!["localhost:3478".to_string()]).unwrap();
     tokio::time::timeout(Duration::from_secs(3), stun_updated_rx.changed())
         .await
         .expect("pending STUN resolver should notify candidate refresh")

@@ -169,7 +169,7 @@ struct VolatileCandidatePublish {
 pub(super) async fn run_udp_candidate_refresh(context: UdpCandidateRefreshContext) {
     let UdpCandidateRefreshContext {
         udp,
-        mut stun_servers,
+        stun_servers: _,
         runtime_stun_servers,
         mut stun_updated_rx,
         stun_timeout,
@@ -275,7 +275,7 @@ pub(super) async fn run_udp_candidate_refresh(context: UdpCandidateRefreshContex
         // UDP socket instance was created; StunUpdated wakes us immediately
         // while Periodic gathers also pick up the latest list if a notification
         // raced with an in-flight gather.
-        stun_servers = runtime_stun_servers.read().await.clone();
+        let stun_servers = runtime_stun_servers.read().await.clone();
         if wake_reason == RefreshWakeReason::StunUpdated {
             info!(
                 target: "p2wlan_daemon::candidate_refresh",

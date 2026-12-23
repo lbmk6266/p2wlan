@@ -228,11 +228,8 @@ where
                     if ctx.udp_observer_specs.is_empty() {
                         Ok(StunResolution::default())
                     } else {
-                        parse_stun_servers_with_pending(
-                            &ctx.udp_observer_specs,
-                            ctx.stun_timeout,
-                        )
-                        .await
+                        parse_stun_servers_with_pending(&ctx.udp_observer_specs, ctx.stun_timeout)
+                            .await
                     }
                 },
             );

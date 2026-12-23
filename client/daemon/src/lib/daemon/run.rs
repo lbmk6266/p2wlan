@@ -399,7 +399,8 @@ impl Daemon {
         *self.runtime_stun_servers.write().await = stun_servers.clone();
         *self.runtime_stun_timeout.write().await = stun_timeout;
         let (stun_updated_tx, stun_updated_rx) = tokio::sync::watch::channel(0u64);
-        let (pending_stun_tx, pending_stun_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+        let (pending_stun_tx, pending_stun_rx) =
+            tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
         if !pending_stun_specs.is_empty() {
             info!(
                 "Scheduling background retry for unresolved STUN sources: {pending_stun_specs:?}"
@@ -663,7 +664,7 @@ impl Daemon {
                 runtime_stun_servers: self.runtime_stun_servers.clone(),
                 stun_updated_tx,
                 stun_updated_rx,
-                stun_pending_tx,
+                stun_pending_tx: pending_stun_tx,
                 stun_timeout,
                 udp_advertise,
                 upnp_enabled,

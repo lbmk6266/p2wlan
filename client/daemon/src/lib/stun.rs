@@ -53,9 +53,11 @@ async fn resolve_stun_specs(
     using_defaults: bool,
     resolve_timeout: Duration,
 ) -> Result<Vec<SocketAddr>> {
-    Ok(resolve_stun_specs_with_pending(specs, using_defaults, resolve_timeout)
-        .await?
-        .resolved)
+    Ok(
+        resolve_stun_specs_with_pending(specs, using_defaults, resolve_timeout)
+            .await?
+            .resolved,
+    )
 }
 
 /// Resolve STUN sources concurrently and retain every source whose DNS lookup
@@ -77,7 +79,8 @@ async fn resolve_stun_specs_with_pending(
             });
         }
 
-        let addrs = match tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await {
+        let lookup = tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await;
+        let addrs = match lookup {
             Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
             Err(_) => {
                 warn!(
@@ -143,11 +146,7 @@ fn is_stun_clear_value(value: &str) -> bool {
 
 /// Exponential backoff for pending STUN DNS retries, starting at 3s and
 /// capped at 30s.
-pub(crate) fn pending_stun_backoff(
-    attempt: u32,
-    initial: Duration,
-    max: Duration,
-) -> Duration {
+pub(crate) fn pending_stun_backoff(attempt: u32, initial: Duration, max: Duration) -> Duration {
     let shift = attempt.min(16);
     initial.saturating_mul(1u32 << shift).min(max)
 }
@@ -218,7 +217,8 @@ pub(crate) async fn run_pending_stun_retry_loop(ctx: PendingStunRetryContext) {
         let mut still_pending = Vec::new();
         let mut newly_resolved = Vec::new();
         for spec in pending {
-            match tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await {
+            let lookup = tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await;
+            match lookup {
                 Ok(Ok(addrs)) => {
                     let addrs: Vec<SocketAddr> = addrs.collect();
                     if addrs.is_empty() {
@@ -250,8 +250,7 @@ pub(crate) async fn run_pending_stun_retry_loop(ctx: PendingStunRetryContext) {
                     }
                 }
             }
-            stun_updated_tx
-                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            stun_updated_tx.send_modify(|generation| *generation = generation.wrapping_add(1));
         }
         pending = still_pending;
         attempt = attempt.saturating_add(1);
