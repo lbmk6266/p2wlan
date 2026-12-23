@@ -79,25 +79,12 @@ class _DesktopHomeState extends State<_DesktopHome> {
         final rate = trafficScopes.length == 1
             ? _scopeRate(trafficScopes.single, store)
             : null;
-        final devicePreview = _DesktopOnlineDevices(
-          peers: peers.take(5).toList(growable: false),
-          onOpenDevices: page.onOpenDevices,
-          onOpenPeer: _peerAction,
-          onDiagnostics: _openDiagnostics,
-          scopeLabels: focus == null,
-          hasCurrentData: running.isNotEmpty,
-          scopePicker: overview.hasRooms
-              ? NetworkScopePicker(
-                  overview: overview,
-                  selectedId: selectedId,
-                  onChanged: widget.onScopeChanged,
-                  inline: true,
-                )
-              : null,
-        );
-        final components = representative?.isRunning == true
-            ? _DesktopNetworkComponents(scope: representative!)
-            : null;
+        // Show verified paths first, without reordering peers inside either
+        // group or pretending that an online but probing peer is reachable.
+        final preview = [
+          ...peers.where((item) => item.available),
+          ...peers.where((item) => !item.available),
+        ];
         return PageScaffold(
           scrollController: widget.scrollController,
           title: strings.shellHomeTitle,
@@ -113,24 +100,68 @@ class _DesktopHomeState extends State<_DesktopHome> {
               focus: focus,
               representative: representative,
             ),
-            SizedBox(
-              height: MediaQuery.sizeOf(context).width < 900
-                  ? AppTokens.space12
-                  : AppTokens.space20,
-            ),
-            devicePreview,
-            const SizedBox(height: AppTokens.space20),
-            _DesktopLiveMetrics(
-              counts: counts,
-              peers: peers,
-              complete:
-                  running.isNotEmpty &&
-                  trafficScopes.every((scope) => scope.isRunning),
-              rate: rate,
-            ),
-            if (components != null) ...[
+            if (overview.hasRooms) ...[
+              const SizedBox(height: AppTokens.space12),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: NetworkScopePicker(
+                  overview: overview,
+                  selectedId: selectedId,
+                  onChanged: widget.onScopeChanged,
+                  inline: true,
+                ),
+              ),
+            ],
+            if (running.isNotEmpty) ...[
               const SizedBox(height: AppTokens.space16),
-              components,
+              _DesktopOnlineDevices(
+                peers: preview.take(5).toList(growable: false),
+                onOpenDevices: page.onOpenDevices,
+                onOpenPeer: _peerAction,
+                onDiagnostics: _openDiagnostics,
+                scopeLabels: focus == null,
+              ),
+            ],
+            if (running.isNotEmpty ||
+                scopes.any(
+                  (scope) => !scope.isPrimary || scope.roomId != null,
+                )) ...[
+              const SizedBox(height: AppTokens.space16),
+              _DesktopHomeDiagnostics(
+                key: _diagnosticsAnchor,
+                controller: _diagnostics,
+                diagnosticPeer: _diagnosticPeer,
+                scopes: scopes,
+                peers: peers,
+                representative: representative,
+                onOpenTroubleshooting: page.onOpenTroubleshooting,
+                onOpenRoom: page.onOpenRoom,
+                onOpenDevices: page.onOpenDevices,
+                liveMetrics: running.isEmpty
+                    ? null
+                    : _DesktopLiveMetrics(
+                        counts: counts,
+                        peers: peers,
+                        complete: trafficScopes.every(
+                          (scope) => scope.isRunning,
+                        ),
+                        rate: rate,
+                      ),
+              ),
+            ] else if (page.onOpenTroubleshooting != null) ...[
+              const SizedBox(height: AppTokens.space8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: const Key('home-offline-troubleshooting'),
+                  onPressed: page.onOpenTroubleshooting,
+                  icon: const Icon(
+                    Icons.monitor_heart_outlined,
+                    size: AppTokens.iconSm,
+                  ),
+                  label: Text(strings.openTroubleshooting),
+                ),
+              ),
             ],
             const SizedBox(height: AppTokens.space16),
             if (trafficScopes.any((scope) => scope.snapshot != null))
@@ -141,18 +172,6 @@ class _DesktopHomeState extends State<_DesktopHome> {
               )
             else
               _TrafficHistoryEntry(statusStore: store, selectedId: selectedId),
-            const SizedBox(height: AppTokens.space16),
-            _DesktopHomeDiagnostics(
-              key: _diagnosticsAnchor,
-              controller: _diagnostics,
-              diagnosticPeer: _diagnosticPeer,
-              scopes: scopes,
-              peers: peers,
-              representative: representative,
-              onOpenTroubleshooting: page.onOpenTroubleshooting,
-              onOpenRoom: page.onOpenRoom,
-              onOpenDevices: page.onOpenDevices,
-            ),
           ],
         );
       },
@@ -813,8 +832,6 @@ class _DesktopOnlineDevices extends StatelessWidget {
     required this.onOpenPeer,
     required this.onDiagnostics,
     required this.scopeLabels,
-    required this.hasCurrentData,
-    this.scopePicker,
   });
 
   final List<NetworkPeerSnapshot> peers;
@@ -822,8 +839,6 @@ class _DesktopOnlineDevices extends StatelessWidget {
   final VoidCallback? Function(NetworkPeerSnapshot) onOpenPeer;
   final ValueChanged<NetworkPeerSnapshot> onDiagnostics;
   final bool scopeLabels;
-  final bool hasCurrentData;
-  final Widget? scopePicker;
 
   @override
   Widget build(BuildContext context) {
@@ -854,25 +869,16 @@ class _DesktopOnlineDevices extends StatelessWidget {
                   style: theme.textTheme.titleMedium,
                 ),
               ),
-              if (scopePicker != null || onOpenDevices != null)
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: AppTokens.space12,
-                  children: [
-                    ?scopePicker,
-                    if (onOpenDevices != null)
-                      TextButton.icon(
-                        key: const Key('home-view-all-devices'),
-                        onPressed: onOpenDevices,
-                        label: Text(strings.openDevices),
-                        icon: const Icon(
-                          Icons.arrow_forward_rounded,
-                          size: AppTokens.iconSm,
-                        ),
-                        iconAlignment: IconAlignment.end,
-                      ),
-                  ],
+              if (onOpenDevices != null)
+                TextButton.icon(
+                  key: const Key('home-view-all-devices'),
+                  onPressed: onOpenDevices,
+                  label: Text(strings.openDevices),
+                  icon: const Icon(
+                    Icons.arrow_forward_rounded,
+                    size: AppTokens.iconSm,
+                  ),
+                  iconAlignment: IconAlignment.end,
                 ),
             ],
           ),
@@ -899,16 +905,12 @@ class _DesktopOnlineDevices extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            hasCurrentData
-                                ? strings.noDevicesOnline
-                                : strings.unavailable,
+                            strings.noDevicesOnline,
                             style: theme.textTheme.titleSmall,
                           ),
                           const SizedBox(height: AppTokens.space4),
                           Text(
-                            hasCurrentData
-                                ? strings.noDevicesOnlineDetail
-                                : strings.homeConnectToSeeOnlineDevices,
+                            strings.noDevicesOnlineDetail,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colors.textSecondary,
                             ),

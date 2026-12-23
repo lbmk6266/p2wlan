@@ -8,6 +8,7 @@ class _DesktopHomeDiagnostics extends StatelessWidget {
     required this.scopes,
     required this.peers,
     required this.representative,
+    this.liveMetrics,
     this.onOpenTroubleshooting,
     this.onOpenRoom,
     this.onOpenDevices,
@@ -18,6 +19,7 @@ class _DesktopHomeDiagnostics extends StatelessWidget {
   final ExpansibleController controller;
   final ValueNotifier<String?> diagnosticPeer;
   final NetworkScopeSnapshot? representative;
+  final Widget? liveMetrics;
   final VoidCallback? onOpenTroubleshooting;
   final ValueChanged<String>? onOpenRoom;
   final VoidCallback? onOpenDevices;
@@ -99,16 +101,23 @@ class _DesktopHomeDiagnostics extends StatelessWidget {
                 value: _overlayLabel(strings, tone),
               ),
           ],
-          ValueListenableBuilder(
-            valueListenable: diagnosticPeer,
-            builder: (context, selectedId, _) => _DesktopPathDiagnostics(
-              peers: peers,
-              scopes: scopes,
-              representative: snapshot,
-              selectedId: selectedId,
-              onSelected: (id) => diagnosticPeer.value = id,
+          if (peers.isNotEmpty)
+            ValueListenableBuilder(
+              valueListenable: diagnosticPeer,
+              builder: (context, selectedId, _) => _DesktopPathDiagnostics(
+                peers: peers,
+                scopes: scopes,
+                selectedId: selectedId,
+                onSelected: (id) => diagnosticPeer.value = id,
+              ),
+            )
+          else if (snapshot?.natProfile case final nat?)
+            _DesktopDiagnosticField(
+              label: strings.natType,
+              value: strings.natTraversalTypeCompactLabel(
+                nat.displayTraversalType,
+              ),
             ),
-          ),
           if (onOpenTroubleshooting != null)
             Align(
               alignment: AlignmentDirectional.centerStart,
@@ -122,90 +131,9 @@ class _DesktopHomeDiagnostics extends StatelessWidget {
                 label: Text(strings.openTroubleshooting),
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Plain-language component readout for the same scope as the connection
-/// banner. Diagnosis remains available separately below the traffic summary.
-class _DesktopNetworkComponents extends StatelessWidget {
-  const _DesktopNetworkComponents({required this.scope});
-
-  final NetworkScopeSnapshot scope;
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = AppStringsScope.of(context);
-    final colors = P2WlanColors.of(context);
-    final theme = Theme.of(context);
-    final snapshot = scope.snapshot;
-    final overlay = snapshot == null ? null : _overlayTone(snapshot);
-    final online = scope.peers.where((item) => item.online).toList();
-    final reachable = online.where((item) => item.available).length;
-    final fields = [
-      (
-        strings.componentControlServer,
-        snapshot == null
-            ? strings.unavailable
-            : _controlStatusLabel(strings, snapshot),
-        snapshot == null
-            ? StatusTone.neutral
-            : snapshot.health.controlConnected
-            ? StatusTone.good
-            : StatusTone.warn,
-      ),
-      (
-        strings.componentOverlayRoute,
-        overlay == null ? strings.unavailable : _overlayLabel(strings, overlay),
-        overlay ?? StatusTone.neutral,
-      ),
-      (
-        strings.componentPeerConnectivity,
-        strings.homeReachableRatio(reachable, online.length),
-        online.isEmpty
-            ? StatusTone.neutral
-            : reachable == online.length
-            ? StatusTone.good
-            : StatusTone.warn,
-      ),
-    ];
-    return DesktopCard(
-      key: const Key('home-components-panel'),
-      padding: const EdgeInsets.fromLTRB(16, 15, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            header: true,
-            child: Text(
-              strings.networkComponents,
-              style: theme.textTheme.titleMedium,
-            ),
-          ),
-          const SizedBox(height: AppTokens.space10),
-          Text(
-            scope.isPrimary && scope.roomId == null
-                ? strings.homePrimaryNetworkSession
-                : networkScopeLabel(strings, scope),
-            style: theme.textTheme.bodySmall?.copyWith(
-              fontSize: 11,
-              color: colors.textMuted,
-            ),
-          ),
-          const SizedBox(height: AppTokens.space6),
-          for (final (label, value, tone) in fields) ...[
-            Divider(height: 1, color: colors.divider),
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: MediaQuery.sizeOf(context).width < 900 ? 46 : 55,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: _ComponentRow(label: label, value: value, tone: tone),
-              ),
-            ),
+          if (liveMetrics case final metrics?) ...[
+            const SizedBox(height: AppTokens.space12),
+            metrics,
           ],
         ],
       ),
@@ -252,14 +180,12 @@ class _DesktopPathDiagnostics extends StatelessWidget {
   const _DesktopPathDiagnostics({
     required this.peers,
     required this.scopes,
-    required this.representative,
     required this.selectedId,
     required this.onSelected,
   });
 
   final List<NetworkPeerSnapshot> peers;
   final List<NetworkScopeSnapshot> scopes;
-  final DiagnosticsSnapshot? representative;
   final String? selectedId;
   final ValueChanged<String?> onSelected;
 
@@ -276,14 +202,11 @@ class _DesktopPathDiagnostics extends StatelessWidget {
     final relayReason = _relayFallbackReason(peer);
     final events =
         path?.transitions.reversed.take(4) ?? const <PathTransitionSnapshot>[];
-    final nat =
-        (item == null
-                ? representative
-                : scopes
-                      .where((scope) => scope.id == item.scopeId)
-                      .firstOrNull
-                      ?.snapshot)
-            ?.natProfile;
+    final nat = scopes
+        .where((scope) => scope.id == item?.scopeId)
+        .firstOrNull
+        ?.snapshot
+        ?.natProfile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -333,6 +256,12 @@ class _DesktopPathDiagnostics extends StatelessWidget {
           value: peer?.latencyMs == null
               ? strings.unavailable
               : formatLatency(peer!.latencyMs),
+        ),
+        _DesktopDiagnosticField(
+          label: strings.homeLatestRtt,
+          value: peer?.latestRttMs == null
+              ? strings.unavailable
+              : formatLatency(peer!.latestRttMs),
         ),
         _DesktopDiagnosticField(
           label: strings.homeJitter,

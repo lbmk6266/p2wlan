@@ -215,6 +215,7 @@ void main() {
           'relay': {
             'last_success_age_ms': 100,
             'rtt_ewma_ms': 26,
+            'latency_ms': 58,
             'jitter_ms': 4,
           },
           'path_observability': {
@@ -234,7 +235,12 @@ void main() {
           'virtual_ip': '10.21.9.13',
           'online': true,
           'state': 'hole_punching',
-          'direct': {'rtt_ewma_ms': 1, 'jitter_ms': 2},
+          'direct': {
+            'last_success_age_ms': 100,
+            'rtt_ewma_ms': 1,
+            'latency_ms': 2,
+            'jitter_ms': 2,
+          },
         },
       ],
     });
@@ -264,7 +270,12 @@ void main() {
         ),
       ),
     );
+    final detailsHeading = find.text('Connection diagnostics');
     final median = find.byKey(const Key('home-live-rtt'));
+    expect(median, findsNothing);
+    await tester.ensureVisible(detailsHeading);
+    await tester.tap(detailsHeading);
+    await tester.pumpAndSettle();
     expect(
       find.descendant(of: median, matching: find.text('26 ms')),
       findsOneWidget,
@@ -293,7 +304,16 @@ void main() {
       greaterThan(tester.getSize(segments.first).width * 2),
     );
     expect(find.byKey(const Key('home-path-breakdown')), findsNothing);
+    final peer = NetworkOverview.read(fixture.status).peers.first;
+    final row = find.byKey(Key('home-device-row-${peer.identity}'));
+    expect(
+      tester.getBottomLeft(row).dy,
+      lessThan(tester.getTopLeft(median).dy),
+    );
+    await tester.tap(detailsHeading);
+    await tester.pumpAndSettle();
     final devicesAction = find.byKey(const Key('home-view-all-devices'));
+    await tester.ensureVisible(devicesAction);
     expect(
       find.descendant(of: devicesAction, matching: find.text('View devices')),
       findsOneWidget,
@@ -301,12 +321,6 @@ void main() {
     await tester.tap(devicesAction);
     expect(devicesOpened, 1);
     expect(find.text('Jitter'), findsNothing);
-    final peer = NetworkOverview.read(fixture.status).peers.first;
-    final row = find.byKey(Key('home-device-row-${peer.identity}'));
-    expect(
-      tester.getBottomLeft(row).dy,
-      lessThan(tester.getTopLeft(median).dy),
-    );
     final clipboard = <String>[];
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -331,6 +345,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Diagnostics'));
     await tester.pumpAndSettle();
+    expect(find.text('Latest RTT sample'), findsOneWidget);
+    expect(find.text('58 ms'), findsOneWidget);
     expect(find.text('4 ms'), findsOneWidget);
     expect(find.text('2 ms'), findsNothing);
     expect(find.text('Direct connection timed out'), findsOneWidget);
@@ -345,6 +361,12 @@ void main() {
         'peers': [
           {
             ...peers.first,
+            'relay': {
+              'last_success_age_ms': 75001,
+              'rtt_ewma_ms': 26,
+              'latency_ms': 58,
+              'jitter_ms': 4,
+            },
             'path_observability': {
               'schema_version': 1,
               'current_path': 'relay',
@@ -357,6 +379,9 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Latest RTT sample'), findsOneWidget);
+    expect(find.text('58 ms'), findsNothing);
+    expect(find.text('4 ms'), findsNothing);
     expect(find.text('Relay fallback reason'), findsOneWidget);
     expect(find.text('Direct connection timed out'), findsNothing);
     expect(find.text('Relay peer confirmed'), findsNothing);
@@ -369,6 +394,7 @@ void main() {
   ) async {
     final fixture = (await tester.runAsync(() => _fixture('primary')))!;
     addTearDown(fixture.dispose);
+    var troubleshootingVisits = 0;
     Widget host({required bool reduceMotion}) => MaterialApp(
       theme: AppTheme.lightTheme.copyWith(platform: TargetPlatform.macOS),
       home: AppStringsScope(
@@ -382,6 +408,7 @@ void main() {
                 settingsStore: fixture.settings,
                 statusStore: fixture.status,
                 capabilities: PlatformCapabilities.fromPlatform('macos'),
+                onOpenTroubleshooting: () => troubleshootingVisits++,
               ),
             ),
           ),
@@ -391,10 +418,7 @@ void main() {
 
     await tester.pumpWidget(host(reduceMotion: false));
     final relay = find.byKey(const Key('home-live-relay'));
-    final zero = tester.widget<Text>(
-      find.descendant(of: relay, matching: find.text('0')),
-    );
-    expect(zero.style!.color, P2WlanColors.light.textPrimary);
+    expect(relay, findsNothing);
     final halo = find.byKey(const Key('home-connection-halo'));
     final dot = find.byKey(const Key('home-connection-solid-dot'));
     double haloScale() => tester.widget<Transform>(halo).transform.storage[0];
@@ -428,13 +452,24 @@ void main() {
       P2WlanColors.light.dangerText,
     );
 
-    fixture.status.updatePrimary(null);
-    await tester.pump();
-    expect(
-      find.descendant(of: relay, matching: find.text('—')),
-      findsOneWidget,
+    final details = find.byKey(const Key('home-connection-details'));
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    final zero = tester.widget<Text>(
+      find.descendant(of: relay, matching: find.text('0')),
     );
+    expect(zero.style!.color, P2WlanColors.light.textPrimary);
+
+    fixture.status.updatePrimary(null);
+    await tester.pumpAndSettle();
+    expect(relay, findsNothing);
+    expect(find.byKey(const Key('home-devices-panel')), findsNothing);
+    expect(details, findsNothing);
     expect(dot, findsNothing);
+    final recovery = find.byKey(const Key('home-offline-troubleshooting'));
+    await tester.tap(recovery);
+    expect(troubleshootingVisits, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

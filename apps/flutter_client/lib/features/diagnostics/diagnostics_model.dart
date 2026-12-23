@@ -94,6 +94,16 @@ class DiagnosticsModel {
   final String detail;
   final List<DiagnosticCheck> checks;
   final List<DiagnosticIssue> issues;
+
+  /// A stale snapshot can coexist with a known blocking condition. Lead with
+  /// the most severe issue; keep the other evidence available underneath.
+  DiagnosticIssue? get primaryIssue {
+    if (overall != DiagnosticOverall.attention) return null;
+    return issues
+            .where((issue) => issue.severity == DiagnosticSeverity.bad)
+            .firstOrNull ??
+        issues.firstOrNull;
+  }
 }
 
 /// Builds the complete user-facing diagnostics model from store facts.
@@ -216,13 +226,10 @@ List<DiagnosticCheck> _buildChecks({
               : DiagnosticSeverity.warning,
         );
 
-  final controlCheck = snapshot == null
-      ? DiagnosticCheck(
-          title: strings.controlService,
-          value: '—',
-          severity: DiagnosticSeverity.neutral,
-        )
-      : health!.reauthRequired
+  // Do not fabricate a control/device report when only /health responded.
+  if (snapshot == null) return [serviceCheck];
+
+  final controlCheck = health!.reauthRequired
       ? DiagnosticCheck(
           title: strings.controlService,
           value: strings.issueReauthTitle,
@@ -240,32 +247,29 @@ List<DiagnosticCheck> _buildChecks({
           severity: DiagnosticSeverity.warning,
         );
 
-  final peers = snapshot?.peers ?? const <PeerSnapshot>[];
+  final peers = snapshot.peers;
   final online = peers.where((peer) => peer.online).length;
+  final verified = peers
+      .where((peer) => peer.isDirectVerified || peer.isRelayVerified)
+      .length;
   final pathWarnings = peers.where((peer) => peer.lastError != null).length;
-  final devicesCheck = snapshot == null
-      ? DiagnosticCheck(
-          title: strings.deviceConnections,
-          value: '—',
-          severity: DiagnosticSeverity.neutral,
-        )
-      : peers.isEmpty
-      ? DiagnosticCheck(
-          title: strings.deviceConnections,
-          value: strings.noOnlineDevices,
-          severity: DiagnosticSeverity.neutral,
-        )
-      : pathWarnings > 0
-      ? DiagnosticCheck(
-          title: strings.deviceConnections,
-          value: strings.devicesOnlineNeedsCheck(online, pathWarnings),
-          severity: DiagnosticSeverity.warning,
-        )
-      : DiagnosticCheck(
-          title: strings.deviceConnections,
-          value: strings.devicesOnlineOk(online),
-          severity: DiagnosticSeverity.good,
-        );
+  final devicesCheck = DiagnosticCheck(
+    title: strings.deviceConnections,
+    value: switch ((pathWarnings, online, verified)) {
+      (> 0, _, _) => strings.devicesOnlineNeedsCheck(online, pathWarnings),
+      (_, 0, _) => strings.noOnlineDevices,
+      _ when verified < online => strings.homeConfirmedLinksRatio(
+        verified,
+        online,
+      ),
+      _ => strings.devicesOnlineOk(online),
+    },
+    severity: pathWarnings > 0
+        ? DiagnosticSeverity.warning
+        : online == 0 || verified < online
+        ? DiagnosticSeverity.neutral
+        : DiagnosticSeverity.good,
+  );
 
   return [serviceCheck, controlCheck, devicesCheck];
 }

@@ -889,6 +889,7 @@ class AppStrings {
   String get homeSelectDiagnosticDeviceTooltip =>
       _t('homeSelectDiagnosticDeviceTooltip');
   String get homeCurrentPath => _t('homeCurrentPath');
+  String get homeLatestRtt => _t('homeLatestRtt');
   String get homeJitter => _t('homeJitter');
   String get homePacketLoss => _t('homePacketLoss');
   String get homeHolePunching => _t('homeHolePunching');

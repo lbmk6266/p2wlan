@@ -154,11 +154,6 @@ class _NetworkHero extends StatelessWidget {
                   ),
                 ],
               ),
-              if (showStop)
-                _StopDaemonButton(
-                  daemonBusy: daemonBusy,
-                  onStopDaemon: onStopDaemon,
-                ),
             ],
           )
         : Wrap(
@@ -284,6 +279,14 @@ class _NetworkHero extends StatelessWidget {
           ],
           const SizedBox(height: AppTokens.space8),
           infoBlock,
+          if (showStop)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: _StopDaemonButton(
+                daemonBusy: daemonBusy,
+                onStopDaemon: onStopDaemon,
+              ),
+            ),
           if (showActions) ...[
             const SizedBox(height: AppTokens.space16),
             Align(alignment: Alignment.centerLeft, child: actions),
@@ -523,7 +526,6 @@ class _StopDaemonButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppStringsScope.of(context);
-    final colors = P2WlanColors.of(context);
     if (compact) {
       return _DesktopGhostDanger(
         key: const Key('dashboard-stop-button'),
@@ -532,23 +534,17 @@ class _StopDaemonButton extends StatelessWidget {
         label: daemonBusy ? strings.daemonWorking : strings.disconnectAction,
       );
     }
-    return OutlinedButton.icon(
+    return TextButton.icon(
       key: const Key('dashboard-stop-button'),
       onPressed: daemonBusy ? null : onStopDaemon,
-      style: OutlinedButton.styleFrom(
+      style: TextButton.styleFrom(
         foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-        side: BorderSide(color: colors.border),
         minimumSize: const Size(
           AppTokens.minTouchTarget,
           AppTokens.minTouchTarget,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         visualDensity: VisualDensity.standard,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-        ),
-        textStyle: Theme.of(context).textTheme.labelMedium
-            ?.copyWith(fontSize: 12, fontWeight: FontWeight.w600),
       ),
       icon: daemonBusy
           ? _ButtonSpinner(

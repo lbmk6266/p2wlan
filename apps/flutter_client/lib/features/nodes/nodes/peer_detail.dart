@@ -55,7 +55,8 @@ class _DetailLine extends StatelessWidget {
               ],
             );
           }
-          if (constraints.maxWidth < 340) {
+          if (constraints.maxWidth < 340 ||
+              MediaQuery.textScalerOf(context).scale(12) > 16) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [labelText, const SizedBox(height: 3), valueText],
@@ -64,7 +65,8 @@ class _DetailLine extends StatelessWidget {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(width: 96, child: labelText),
+              SizedBox(width: constraints.maxWidth * .40, child: labelText),
+              const SizedBox(width: AppTokens.space12),
               Expanded(child: valueText),
             ],
           );
@@ -82,11 +84,13 @@ class _ConnectionSummary extends StatelessWidget {
     required this.peer,
     required this.strings,
     required this.current,
+    this.onSpeedTest,
   });
 
   final PeerSnapshot peer;
   final AppStrings strings;
   final bool current;
+  final Future<void> Function(PeerSnapshot)? onSpeedTest;
 
   @override
   Widget build(BuildContext context) {
@@ -109,6 +113,11 @@ class _ConnectionSummary extends StatelessWidget {
             value: formatLatency(current ? peer.latencyMs : null),
           ),
         ];
+        final latest = current ? peer.latestRttMs : null;
+        final jitter = current ? peer.jitterMs : null;
+        final stack =
+            constraints.maxWidth < 330 ||
+            MediaQuery.textScalerOf(context).scale(12) > 16;
         return Container(
           key: const Key('peer-detail-connection-summary'),
           width: double.infinity,
@@ -118,10 +127,11 @@ class _ConnectionSummary extends StatelessWidget {
             borderRadius: BorderRadius.circular(AppTokens.radiusLg),
             border: Border.all(color: colors.border),
           ),
-          child:
-              constraints.maxWidth < 330 ||
-                  MediaQuery.textScalerOf(context).scale(12) > 16
-              ? Column(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (stack)
+                Column(
                   children: [
                     metrics[0],
                     Padding(
@@ -133,7 +143,8 @@ class _ConnectionSummary extends StatelessWidget {
                     metrics[1],
                   ],
                 )
-              : Row(
+              else
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: metrics[0]),
@@ -148,6 +159,35 @@ class _ConnectionSummary extends StatelessWidget {
                     Expanded(child: metrics[1]),
                   ],
                 ),
+              if (latest != null || jitter != null || onSpeedTest != null) ...[
+                const SizedBox(height: AppTokens.space8),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: AppTokens.space14,
+                  runSpacing: AppTokens.space4,
+                  children: [
+                    if (onSpeedTest != null)
+                      TextButton.icon(
+                        key: Key('node-detail-speedtest-${peer.nodeId}'),
+                        onPressed: () => onSpeedTest!(peer),
+                        icon: const Icon(Icons.speed_rounded, size: 17),
+                        label: Text(strings.speedTest),
+                      ),
+                    if (latest != null)
+                      Text(
+                        '${strings.homeLatestRtt}: ${formatLatency(latest)}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    if (jitter != null)
+                      Text(
+                        '${strings.homeJitter}: ${formatLatency(jitter)}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
         );
       },
     );
@@ -280,13 +320,24 @@ class _PeerDetailsContent extends StatelessWidget {
           strings: strings,
           current: current,
           inspector: inspector,
+          onCopy: onCopy,
+          copied: copiedKey == '${peer.nodeId}:ip',
         ),
         const SizedBox(height: AppTokens.space12),
-        _ConnectionSummary(peer: peer, strings: strings, current: current),
-        if (showDiagnostics) ...[
+        _ConnectionSummary(
+          peer: peer,
+          strings: strings,
+          current: current,
+          onSpeedTest: current && !speedTestInHeader && _canRunSpeedTest(peer)
+              ? onSpeedTest
+              : null,
+        ),
+        if (current && error != null && error.isNotEmpty) ...[
           const SizedBox(height: AppTokens.space12),
-          advanced,
+          _DetailIssueNote(peer: peer, message: error, strings: strings),
         ],
+        const SizedBox(height: AppTokens.space12),
+        advanced,
         const SizedBox(height: AppTokens.space12),
         _PeerTrafficSection(
           counters: trafficCounters ?? TrafficCounters.fromPeer(peer),
@@ -307,7 +358,6 @@ class _PeerDetailsContent extends StatelessWidget {
           inspector: inspector,
           rows: [
             _DetailLine(label: strings.lastSeen, value: _formatLastSeen(peer)),
-            _networkLine(strings.virtualIp, peer.virtualIp, 'ip'),
             _DetailLine(
               label: strings.nodesConnectedFor,
               value: formatElapsedTime(
@@ -325,29 +375,15 @@ class _PeerDetailsContent extends StatelessWidget {
             _networkLine(strings.relay, peer.relayServer, 'relay'),
           ],
         ),
-        if (error != null && error.isNotEmpty) ...[
-          const SizedBox(height: AppTokens.space12),
-          _DetailIssueNote(peer: peer, message: error, strings: strings),
-        ],
-        if (!showDiagnostics) ...[
-          const SizedBox(height: AppTokens.space12),
-          advanced,
-        ],
-        if (onCopy != null ||
-            onEdit != null ||
-            onDelete != null ||
-            onSpeedTest != null) ...[
+        if (onEdit != null || onDelete != null || onSpeedTest != null) ...[
           const SizedBox(height: AppTokens.space12),
           _DetailActions(
             peer: peer,
             strings: strings,
-            copiedKey: copiedKey,
             busy: busy,
-            onCopy: onCopy,
             onEdit: onEdit,
             onDelete: onDelete,
             onSpeedTest: current ? onSpeedTest : null,
-            speedTestInHeader: speedTestInHeader,
             inspector: inspector,
           ),
         ],
@@ -375,12 +411,16 @@ class _DetailHeader extends StatelessWidget {
     required this.peer,
     required this.strings,
     required this.current,
+    required this.copied,
+    this.onCopy,
     this.inspector = false,
   });
 
   final PeerSnapshot peer;
   final AppStrings strings;
   final bool current;
+  final bool copied;
+  final Future<void> Function(String, String)? onCopy;
   final bool inspector;
 
   @override
@@ -428,40 +468,58 @@ class _DetailHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  dash(peer.displayName),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurface,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                  ),
+                Wrap(
+                  spacing: AppTokens.space10,
+                  runSpacing: AppTokens.space4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      dash(peer.displayName),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    StatusBadge(
+                      label: statusLabel,
+                      tone: !current
+                          ? StatusTone.warn
+                          : peer.online
+                          ? StatusTone.good
+                          : StatusTone.neutral,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: AppTokens.space6),
-                Text(
-                  dash(peer.virtualIp),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: AppTokens.tabularFontFeatures,
+                if (peer.virtualIp.trim().isNotEmpty && onCopy != null)
+                  Tooltip(
+                    message: copied ? strings.copied : strings.copyVirtualIp,
+                    child: TextButton.icon(
+                      key: Key('node-detail-copy-ip-${peer.nodeId}'),
+                      onPressed: () =>
+                          onCopy!(peer.virtualIp.trim(), '${peer.nodeId}:ip'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, AppTokens.minTouchTarget),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                      ),
+                      iconAlignment: IconAlignment.end,
+                      icon: Icon(
+                        copied ? Icons.check_rounded : Icons.copy_outlined,
+                        size: 16,
+                      ),
+                      label: Text(
+                        peer.virtualIp.trim(),
+                        style: const TextStyle(
+                          fontFeatures: AppTokens.tabularFontFeatures,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppTokens.space6),
+                    child: Text(dash(peer.virtualIp)),
                   ),
-                ),
               ],
             ),
-          ),
-          const SizedBox(width: AppTokens.space10),
-          StatusBadge(
-            label: statusLabel,
-            tone: !current
-                ? StatusTone.warn
-                : peer.online
-                ? StatusTone.good
-                : StatusTone.neutral,
           ),
         ],
       ),
@@ -878,39 +936,28 @@ class _DetailActions extends StatelessWidget {
   const _DetailActions({
     required this.peer,
     required this.strings,
-    this.copiedKey,
     this.busy = false,
-    this.onCopy,
     this.onEdit,
     this.onDelete,
     this.onSpeedTest,
     this.inspector = false,
-    this.speedTestInHeader = false,
   });
 
   final PeerSnapshot peer;
   final AppStrings strings;
-  final String? copiedKey;
   final bool busy;
-  final Future<void> Function(String value, String key)? onCopy;
   final Future<void> Function(PeerSnapshot peer)? onEdit;
   final Future<bool> Function(PeerSnapshot peer)? onDelete;
   final Future<void> Function(PeerSnapshot peer)? onSpeedTest;
   final bool inspector;
-  final bool speedTestInHeader;
 
   @override
   Widget build(BuildContext context) {
-    if (onCopy == null &&
-        onEdit == null &&
-        onDelete == null &&
-        onSpeedTest == null) {
+    if (onEdit == null && onDelete == null && onSpeedTest == null) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
     final colors = P2WlanColors.of(context);
-    final ipKey = '${peer.nodeId}:ip';
-    final ipCopied = copiedKey == ipKey;
     return Container(
       key: const Key('peer-detail-actions'),
       width: double.infinity,
@@ -929,24 +976,6 @@ class _DetailActions extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final buttons = <Widget>[
-            if (!speedTestInHeader &&
-                _canRunSpeedTest(peer) &&
-                onSpeedTest != null)
-              FilledButton.icon(
-                key: Key('node-detail-speedtest-${peer.nodeId}'),
-                onPressed: () => onSpeedTest!(peer),
-                icon: const Icon(Icons.speed_rounded, size: 18),
-                label: Text(strings.speedTest),
-              ),
-            if (onCopy != null && peer.virtualIp.trim().isNotEmpty)
-              OutlinedButton.icon(
-                onPressed: () => onCopy!(peer.virtualIp, ipKey),
-                icon: Icon(
-                  ipCopied ? Icons.check_circle_outline : Icons.copy_outlined,
-                  size: 17,
-                ),
-                label: Text(strings.copyVirtualIp),
-              ),
             if (onEdit != null)
               OutlinedButton.icon(
                 onPressed: busy ? null : () => onEdit!(peer),
@@ -1313,6 +1342,7 @@ class _MobilePeerDetails extends StatelessWidget {
   const _MobilePeerDetails({
     required this.peer,
     required this.strings,
+    this.showDiagnostics = false,
     this.statusStore,
     this.networkId,
     this.copiedKey,
@@ -1324,6 +1354,7 @@ class _MobilePeerDetails extends StatelessWidget {
   });
 
   final PeerSnapshot peer;
+  final bool showDiagnostics;
   final AppStrings strings;
   final StatusStore? statusStore;
   final String? networkId;
@@ -1340,6 +1371,7 @@ class _MobilePeerDetails extends StatelessWidget {
 
     Widget details(PeerSnapshot currentPeer) => _PeerDetailsContent(
       peer: currentPeer,
+      showDiagnostics: showDiagnostics,
       strings: strings,
       current: _primaryPeerCurrent(
         statusStore,

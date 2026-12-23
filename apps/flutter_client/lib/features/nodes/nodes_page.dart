@@ -775,6 +775,7 @@ class _NodesPageState extends State<NodesPage> {
             strings: strings,
             child: _MobilePeerDetails(
               peer: peer,
+              showDiagnostics: showDiagnostics,
               strings: strings,
               statusStore: widget.statusStore,
               networkId: networkId,

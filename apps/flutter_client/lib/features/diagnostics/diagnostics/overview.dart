@@ -6,9 +6,15 @@ part of '../diagnostics_page.dart';
 /// The conclusion stays readable while refreshing. Recheck and support actions
 /// follow the actionable issues, keeping the result ahead of its tools.
 class _SystemStatusCard extends StatelessWidget {
-  const _SystemStatusCard({required this.model});
+  const _SystemStatusCard({
+    required this.model,
+    required this.primary,
+    required this.primaryAction,
+  });
 
   final DiagnosticsModel model;
+  final DiagnosticIssue? primary;
+  final Widget? primaryAction;
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +63,7 @@ class _SystemStatusCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  strings.systemStatus,
+                  primary == null ? strings.systemStatus : model.title,
                   style: TextStyle(
                     fontSize: 12,
                     color: theme.colorScheme.onSurfaceVariant,
@@ -65,7 +71,7 @@ class _SystemStatusCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  model.title,
+                  primary?.title ?? model.title,
                   style: TextStyle(
                     fontSize: 18,
                     height: 1.3,
@@ -75,13 +81,17 @@ class _SystemStatusCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  model.detail,
+                  primary?.detail ?? model.detail,
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.5,
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
+                if (primaryAction != null) ...[
+                  const SizedBox(height: AppTokens.space10),
+                  primaryAction!,
+                ],
               ],
             ),
           ),

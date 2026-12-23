@@ -227,10 +227,7 @@ class _DashboardPageState extends State<DashboardPage> {
               _RoomHomeOverview(
                 overview: overview,
                 selectedId: selectedId,
-                trafficSection: _TrafficOverviewSection(
-                  statusStore: widget.statusStore,
-                  selectedId: selectedId,
-                ),
+
                 onOpenDevices: widget.onOpenDevices,
                 onOpenRooms: widget.onOpenRooms,
                 onOpenRoom: widget.onOpenRoom,

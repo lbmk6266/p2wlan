@@ -52,7 +52,8 @@ class _DesktopRoomRow extends StatelessWidget {
     required this.connected,
     required this.hasOnlineMembers,
     required this.members,
-    required this.latencyOrStatus,
+    required this.localStatus,
+    this.ownerReading,
     required this.notes,
     this.lockedLabel,
     this.action,
@@ -67,7 +68,8 @@ class _DesktopRoomRow extends StatelessWidget {
   final bool connected;
   final bool hasOnlineMembers;
   final Widget members;
-  final Widget latencyOrStatus;
+  final Widget localStatus;
+  final Widget? ownerReading;
   final List<String> notes;
   final String? lockedLabel;
   final Widget? action;
@@ -158,11 +160,18 @@ class _DesktopRoomRow extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: AppTokens.space6),
-              Text(
-                code,
-                style: metadataStyle.copyWith(
-                  fontFeatures: AppTokens.tabularFontFeatures,
-                ),
+              Wrap(
+                spacing: AppTokens.space12,
+                runSpacing: AppTokens.space4,
+                children: [
+                  Text(
+                    code,
+                    style: metadataStyle.copyWith(
+                      fontFeatures: AppTokens.tabularFontFeatures,
+                    ),
+                  ),
+                  ?ownerReading,
+                ],
               ),
             ],
           ),
@@ -203,7 +212,7 @@ class _DesktopRoomRow extends StatelessWidget {
                       const SizedBox(width: AppTokens.space20),
                       SizedBox(width: 108, child: members),
                       const SizedBox(width: AppTokens.space16),
-                      SizedBox(width: 138, child: latencyOrStatus),
+                      SizedBox(width: 138, child: localStatus),
                       const SizedBox(width: AppTokens.space20),
                       if (connection != null) ...[
                         connection,
@@ -228,7 +237,7 @@ class _DesktopRoomRow extends StatelessWidget {
                       spacing: AppTokens.space24,
                       runSpacing: AppTokens.space10,
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [members, latencyOrStatus, ?connection],
+                      children: [members, localStatus, ?connection],
                     ),
                   ),
                 ],
