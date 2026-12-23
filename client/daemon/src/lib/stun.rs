@@ -79,9 +79,14 @@ async fn resolve_stun_specs_with_pending(
             });
         }
 
-        let lookup = tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await;
+        let lookup = tokio::time::timeout(resolve_timeout, async {
+            lookup_host(&spec)
+                .await
+                .map(|addrs| addrs.collect::<Vec<_>>())
+        })
+        .await;
         let addrs = match lookup {
-            Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
+            Ok(Ok(addrs)) => addrs,
             Err(_) => {
                 warn!(
                     "STUN server {spec} resolution timed out after {} ms; retaining source for background retry",
@@ -217,10 +222,14 @@ pub(crate) async fn run_pending_stun_retry_loop(ctx: PendingStunRetryContext) {
         let mut still_pending = Vec::new();
         let mut newly_resolved = Vec::new();
         for spec in pending {
-            let lookup = tokio::time::timeout(resolve_timeout, lookup_host(&spec)).await;
+            let lookup = tokio::time::timeout(resolve_timeout, async {
+                lookup_host(&spec)
+                    .await
+                    .map(|addrs| addrs.collect::<Vec<_>>())
+            })
+            .await;
             match lookup {
                 Ok(Ok(addrs)) => {
-                    let addrs: Vec<SocketAddr> = addrs.collect();
                     if addrs.is_empty() {
                         still_pending.push(spec);
                     } else {
