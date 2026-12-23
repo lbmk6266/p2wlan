@@ -20,10 +20,9 @@ jobs:
   build:
     name: Build rolling ${{ matrix.platform }}-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
-    # macOS hosted runners are frequently queued or cancelled. Treat macOS as
-    # an optional platform so Windows/Linux rolling builds always publish;
-    # macOS packages are included automatically whenever those builds succeed.
-    continue-on-error: ${{ matrix.optional }}
+    # Windows and Linux hosted runners are reliable; macOS runners are
+    # frequently left queued for 40+ minutes, which would block the entire
+    # rolling release. macOS builds remain available in the formal release.yml.
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +34,6 @@ jobs:
             bin_ext: .exe
             archive: zip
             cross_packages: ""
-            optional: false
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux
@@ -43,7 +41,6 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: ""
-            optional: false
           - os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             platform: linux
@@ -51,23 +48,6 @@ jobs:
             bin_ext: ""
             archive: tar.gz
             cross_packages: gcc-aarch64-linux-gnu
-            optional: false
-          - os: macos-15
-            target: aarch64-apple-darwin
-            platform: macos
-            arch: arm64
-            bin_ext: ""
-            archive: tar.gz
-            cross_packages: ""
-            optional: true
-          - os: macos-15
-            target: x86_64-apple-darwin
-            platform: macos
-            arch: x64
-            bin_ext: ""
-            archive: tar.gz
-            cross_packages: ""
-            optional: true
     env:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
       CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
@@ -133,8 +113,7 @@ jobs:
   publish-rolling:
     name: Publish rolling release and download page
     needs: build
-    # Publish whatever the build matrix produced; macOS builds are optional
-    # and may be cancelled by GitHub while their hosted runners are congested.
+    # Publish whatever the build matrix produced.
     if: always() && needs.build.result != 'skipped'
     runs-on: ubuntu-22.04
     permissions:
