@@ -159,7 +159,7 @@ async fn test_parse_stun_servers_resolves_sources_concurrently() {
     // sequential waits this test would require.  A numeric endpoint must
     // still survive while the dead hostname times out in parallel.
     let started = std::time::Instant::now();
-    let servers = super::resolve_stun_specs(
+    let servers = super::resolve_stun_specs_with_pending(
         vec![
             "203.0.113.1:3478".to_string(),
             "does-not-exist.invalid:3478".to_string(),
@@ -169,7 +169,8 @@ async fn test_parse_stun_servers_resolves_sources_concurrently() {
         Duration::from_millis(100),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .resolved;
 
     assert!(servers.contains(&"203.0.113.1:3478".parse().unwrap()));
     assert!(servers.contains(&"198.51.100.2:3478".parse().unwrap()));

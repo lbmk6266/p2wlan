@@ -936,7 +936,6 @@ async fn run_udp_direct_instance(
                 _ = await_optional_keepalives(keepalive_udp, keepalive_interval) => Ok(()),
                 _ = run_udp_candidate_refresh(UdpCandidateRefreshContext {
                     udp: refresh_udp,
-                    stun_servers,
                     runtime_stun_servers,
                     stun_updated_rx,
                     stun_timeout,

@@ -44,22 +44,6 @@ async fn parse_stun_servers_with_pending(
     resolve_stun_specs_with_pending(specs, using_defaults, resolve_timeout).await
 }
 
-/// Resolve Direct-only STUN sources concurrently while preserving their
-/// configured order. Relay setup must not wait for a sequence of unrelated
-/// DNS deadlines, but an explicitly configured malformed source remains a
-/// configuration error rather than being silently discarded.
-async fn resolve_stun_specs(
-    specs: Vec<String>,
-    using_defaults: bool,
-    resolve_timeout: Duration,
-) -> Result<Vec<SocketAddr>> {
-    Ok(
-        resolve_stun_specs_with_pending(specs, using_defaults, resolve_timeout)
-            .await?
-            .resolved,
-    )
-}
-
 /// Resolve STUN sources concurrently and retain every source whose DNS lookup
 /// timed out or failed in `pending_specs` so a background task can retry it
 /// with exponential backoff instead of losing the source for the whole session.

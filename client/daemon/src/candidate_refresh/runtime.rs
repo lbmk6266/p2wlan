@@ -1,6 +1,5 @@
 pub(super) struct UdpCandidateRefreshContext {
     pub(super) udp: UdpTransport,
-    pub(super) stun_servers: Vec<SocketAddr>,
     pub(super) runtime_stun_servers: Arc<RwLock<Vec<SocketAddr>>>,
     pub(super) stun_updated_rx: tokio::sync::watch::Receiver<u64>,
     pub(super) stun_timeout: Duration,
@@ -169,7 +168,6 @@ struct VolatileCandidatePublish {
 pub(super) async fn run_udp_candidate_refresh(context: UdpCandidateRefreshContext) {
     let UdpCandidateRefreshContext {
         udp,
-        stun_servers: _,
         runtime_stun_servers,
         mut stun_updated_rx,
         stun_timeout,
