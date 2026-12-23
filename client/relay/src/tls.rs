@@ -148,8 +148,9 @@ impl ParsedEndpoint {
 // TLS connector configuration
 // ============================================================
 
-/// Build a `TlsConnector` configured for TLS 1.3 only with system root CAs,
-/// bundled public roots on Android, and an optional additional CA bundle.
+/// Build a `TlsConnector` configured for TLS 1.3 only with the union of
+/// system root CAs and bundled webpki public roots, plus an optional
+/// additional CA bundle.
 pub fn build_tls_connector(ca_cert_path: Option<&PathBuf>) -> Result<TlsConnector, RelayError> {
     Ok(TlsConnector::from(Arc::new(build_client_tls(
         ca_cert_path,
@@ -161,7 +162,7 @@ pub(crate) fn build_client_tls(
 ) -> Result<rustls::ClientConfig, RelayError> {
     let roots = relay_roots(
         rustls_native_certs::load_native_certs(),
-        cfg!(target_os = "android"),
+        true,
         ca_cert_path,
     )?;
     Ok(client_config(roots))
@@ -174,10 +175,11 @@ fn relay_roots(
 ) -> Result<rustls::RootCertStore, RelayError> {
     let mut root_store = rustls::RootCertStore::empty();
 
-    // Android's filesystem/native loader does not reliably expose the system
-    // CA store. Mirror Control WSS's public trust anchors on Android, even if
-    // a partial native store was discovered. Other platforms retain their
-    // existing system/explicit-CA policy.
+    // Merge the bundled webpki public roots with the system root store on
+    // every platform. Android's native loader does not reliably expose the
+    // full system CA store, while desktop/minimal containers can have a
+    // partial store; bundled roots cover public CAs and the system store
+    // still supplies enterprise/private CAs plus any explicit CA bundle.
     if include_bundled_roots {
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         debug!(

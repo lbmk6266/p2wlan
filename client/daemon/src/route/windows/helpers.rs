@@ -1,23 +1,125 @@
+/// Parse an IPv4 CIDR prefix used by the Windows route-table queries.
+#[cfg(any(target_os = "windows", test))]
+fn windows_parse_ipv4_prefix(destination_prefix: &str) -> Option<(Ipv4Addr, u8)> {
+    let (network, prefix_len) = destination_prefix.trim().split_once('/')?;
+    let network: Ipv4Addr = network.parse().ok()?;
+    let prefix_len: u8 = prefix_len.parse().ok()?;
+    (prefix_len <= 32).then_some((network, prefix_len))
+}
+
+/// Resolve an interface index to its Windows interface alias (friendly name)
+/// through the IP Helper API, avoiding a PowerShell subprocess per route.
+#[cfg(target_os = "windows")]
+fn windows_interface_alias_for_index(interface_index: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
+
+    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+    row.InterfaceIndex = interface_index;
+    let status = unsafe { GetIfEntry2(&mut row) };
+    if status != NO_ERROR {
+        return None;
+    }
+    let len = row
+        .Alias
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(row.Alias.len());
+    let alias = String::from_utf16_lossy(&row.Alias[..len]);
+    (!alias.trim().is_empty()).then_some(alias)
+}
+
+/// Query the live IPv4 routing table with the IP Helper API
+/// (`GetIpForwardTable2` + `GetIfEntry2`) instead of spawning PowerShell.
+/// This removes the 15-second `Get-NetRoute` startup stall on Windows and
+/// returns the same interface-alias list that the route install logic expects.
 #[cfg(target_os = "windows")]
 fn windows_get_route_aliases(destination_prefix: &str) -> crate::Result<Vec<String>> {
-    let output = windows_powershell_output(&format!(
-        "$ErrorActionPreference = 'SilentlyContinue'; Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '{}' -ErrorAction SilentlyContinue 2>$null | ForEach-Object {{ $_.InterfaceAlias }}; exit 0",
-        ps_quote(destination_prefix)
-    ), WINDOWS_ROUTE_QUERY_TIMEOUT)?;
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
 
-    if !output.status.success() {
+    let Some((expected_network, expected_prefix)) =
+        windows_parse_ipv4_prefix(destination_prefix)
+    else {
         return Err(crate::DaemonError::Network(format!(
-            "Get-NetRoute failed for {destination_prefix}: {}",
-            powershell_failure_detail(&output)
+            "invalid IPv4 destination prefix for Windows route query: {destination_prefix}"
         )));
+    };
+
+    struct MibRouteTable(*mut MIB_IPFORWARD_TABLE2);
+    impl Drop for MibRouteTable {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeMibTable(self.0.cast()) };
+            }
+        }
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(ToString::to_string)
-        .collect())
+    let mut raw_table = std::ptr::null_mut();
+    // SAFETY: `GetIpForwardTable2` allocates the table on `NO_ERROR`;
+    // `MibRouteTable` releases it exactly once with `FreeMibTable`.
+    let status = unsafe { GetIpForwardTable2(AF_INET, &mut raw_table) };
+    if status != NO_ERROR {
+        return Err(crate::DaemonError::Network(format!(
+            "GetIpForwardTable2 failed for {destination_prefix}: Win32 error {status}"
+        )));
+    }
+    let table = MibRouteTable(raw_table);
+    let rows = unsafe {
+        if (*table.0).NumEntries == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(
+                (*table.0).Table.as_ptr(),
+                (*table.0).NumEntries as usize,
+            )
+        }
+    };
+    let mut interface_indices = Vec::new();
+    for row in rows {
+        if row.DestinationPrefix.PrefixLength != expected_prefix
+            || unsafe { row.DestinationPrefix.Prefix.si_family } != AF_INET
+        {
+            continue;
+        }
+        // SOCKADDR_IN.sin_addr is stored in network byte order.
+        let dest_bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&row.DestinationPrefix.Prefix.Ipv4.sin_addr as *const _).cast::<u8>(),
+                4,
+            )
+        };
+        let destination = Ipv4Addr::new(
+            dest_bytes[0],
+            dest_bytes[1],
+            dest_bytes[2],
+            dest_bytes[3],
+        );
+        if destination == expected_network && !interface_indices.contains(&row.InterfaceIndex) {
+            interface_indices.push(row.InterfaceIndex);
+        }
+    }
+    drop(table);
+
+    let mut aliases = Vec::new();
+    for index in interface_indices {
+        if let Some(alias) = windows_interface_alias_for_index(index) {
+            if !aliases
+                .iter()
+                .any(|existing| windows_interface_alias_eq(existing, &alias))
+            {
+                aliases.push(alias);
+            }
+        } else {
+            warn!(
+                "GetIfEntry2 failed to resolve interface alias for index {index} while querying {destination_prefix}"
+            );
+        }
+    }
+    Ok(aliases)
 }
 
 #[cfg(target_os = "windows")]
@@ -132,34 +234,52 @@ fn windows_icmp_echo_firewall_script(destination_prefix: &str, interface: &str) 
     )
 }
 
+/// Ensure the ICMPv4 echo firewall rule asynchronously on a dedicated
+/// background thread. Firewall management is best-effort and can block for
+/// seconds on PowerShell/WMI; it must never delay synchronous route install
+/// or the daemon's startup health deadline.
 #[cfg(target_os = "windows")]
 fn windows_ensure_icmp_echo_firewall_rule(destination_prefix: &str, interface: &str) {
-    let output = windows_powershell_output(
-        &windows_icmp_echo_firewall_script(destination_prefix, interface),
-        std::time::Duration::from_secs(8),
-    );
-
-    match output {
-        Ok(output) if output.status.success() => {
-            info!("Windows firewall rule ensured for ICMPv4 echo on {interface} ({destination_prefix})");
-        }
-        Ok(output) => {
-            warn!(
-                event = "overlay_icmp_firewall_failed",
-                interface,
-                cidr = destination_prefix,
-                "Could not ensure Windows firewall ICMPv4 echo rule: {}",
-                powershell_failure_detail(&output)
-            );
-        }
-        Err(err) => {
-            warn!(
-                event = "overlay_icmp_firewall_failed",
-                interface,
-                cidr = destination_prefix,
-                "Could not run Windows firewall ICMPv4 echo rule command: {err}"
-            );
-        }
+    let script = windows_icmp_echo_firewall_script(destination_prefix, interface);
+    let cidr = destination_prefix.to_string();
+    let interface = interface.to_string();
+    if let Err(err) = std::thread::Builder::new()
+        .name("p2wlan-icmp-firewall".into())
+        .spawn(move || {
+            let output =
+                windows_powershell_output(&script, std::time::Duration::from_secs(8));
+            match output {
+                Ok(output) if output.status.success() => {
+                    info!(
+                        "Windows firewall rule ensured for ICMPv4 echo on {interface} ({cidr})"
+                    );
+                }
+                Ok(output) => {
+                    warn!(
+                        event = "overlay_icmp_firewall_failed",
+                        interface,
+                        cidr,
+                        "Could not ensure Windows firewall ICMPv4 echo rule: {}",
+                        powershell_failure_detail(&output)
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        event = "overlay_icmp_firewall_failed",
+                        interface,
+                        cidr,
+                        "Could not run Windows firewall ICMPv4 echo rule command: {err}"
+                    );
+                }
+            }
+        })
+    {
+        warn!(
+            event = "overlay_icmp_firewall_failed",
+            interface,
+            cidr = destination_prefix,
+            "Could not spawn Windows firewall ICMPv4 echo rule worker: {err}"
+        );
     }
 }
 

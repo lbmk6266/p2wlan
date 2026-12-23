@@ -1,4 +1,19 @@
 #[test]
+fn windows_parse_ipv4_prefix_validates_cidr() {
+    assert_eq!(
+        windows_parse_ipv4_prefix("10.21.1.0/24"),
+        Some((Ipv4Addr::new(10, 21, 1, 0), 24))
+    );
+    assert_eq!(
+        windows_parse_ipv4_prefix(" 10.21.1.0/32 "),
+        Some((Ipv4Addr::new(10, 21, 1, 0), 32))
+    );
+    assert_eq!(windows_parse_ipv4_prefix("10.21.1.0/33"), None);
+    assert_eq!(windows_parse_ipv4_prefix("::/0"), None);
+    assert_eq!(windows_parse_ipv4_prefix("not-a-cidr"), None);
+}
+
+#[test]
 fn windows_icmp_rules_are_scoped_to_both_room_and_interface() {
     let first = windows_icmp_echo_rule_name("10.21.1.0/24", "p2rfirst");
     assert_ne!(

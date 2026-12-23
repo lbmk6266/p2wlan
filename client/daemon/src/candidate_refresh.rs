@@ -141,6 +141,11 @@ mod tests {
     }
 
     #[test]
+    fn refresh_c6_stun_update_wake_allows_full_gather() {
+        assert!(RefreshWakeReason::StunUpdated.permits_full_gather());
+    }
+
+    #[test]
     fn refresh_c5_sixty_seconds_has_only_periodic_full_gathers() {
         let start = Instant::now();
         let volatile_changes = [1u64, 5, 16, 30, 45, 59];

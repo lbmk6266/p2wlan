@@ -200,6 +200,62 @@ async fn test_parse_stun_servers_rejects_invalid_endpoint() {
         .contains("invalid or unresolved STUN server"));
 }
 
+#[tokio::test]
+async fn test_parse_stun_servers_with_pending_retains_unresolved_source() {
+    let resolution = super::parse_stun_servers_with_pending(
+        &["does-not-exist.invalid:3478".to_string()],
+        Duration::from_millis(100),
+    )
+    .await
+    .unwrap();
+    assert!(resolution.resolved.is_empty());
+    assert_eq!(
+        resolution.pending_specs,
+        vec!["does-not-exist.invalid:3478".to_string()]
+    );
+}
+
+#[test]
+fn test_pending_stun_backoff_grows_from_3s_to_30s() {
+    let initial = Duration::from_secs(3);
+    let max = Duration::from_secs(30);
+    for (attempt, expected_secs) in [(0, 3), (1, 6), (2, 12), (3, 24), (4, 30), (10, 30)] {
+        assert_eq!(
+            super::pending_stun_backoff(attempt, initial, max),
+            Duration::from_secs(expected_secs),
+            "attempt={attempt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_pending_stun_retry_loop_updates_runtime_and_notifies() {
+    let runtime_stun_servers = Arc::new(tokio::sync::RwLock::new(Vec::new()));
+    let (stun_updated_tx, mut stun_updated_rx) = tokio::sync::watch::channel(0u64);
+    let (pending_tx, pending_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let ctx = super::PendingStunRetryContext {
+        pending_rx,
+        resolve_timeout: Duration::from_secs(1),
+        runtime_stun_servers: runtime_stun_servers.clone(),
+        stun_updated_tx,
+        shutdown_rx,
+        initial_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(20),
+    };
+    let worker = tokio::spawn(super::run_pending_stun_retry_loop(ctx));
+    pending_tx
+        .send(vec!["localhost:3478".to_string()])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), stun_updated_rx.changed())
+        .await
+        .expect("pending STUN resolver should notify candidate refresh")
+        .unwrap();
+    assert!(!runtime_stun_servers.read().await.is_empty());
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(1), worker).await;
+}
+
 #[test]
 fn maintenance_offer_cancellation_keeps_rekey_initiation_alive() {
     assert!(should_cancel_maintenance_offer(

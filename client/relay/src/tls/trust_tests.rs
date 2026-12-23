@@ -8,7 +8,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 fn test_roots(bundled: bool, ca_path: Option<&PathBuf>) -> rustls::RootCertStore {
     // Do not modify SSL_CERT_FILE/SSL_CERT_DIR or the host keychain. Simulate
-    // the Android native-loader result deterministically on every CI host.
+    // an empty native-loader result deterministically on every CI host.
     relay_roots(
         rustls_native_certs::CertificateResult::default(),
         bundled,
@@ -18,12 +18,11 @@ fn test_roots(bundled: bool, ca_path: Option<&PathBuf>) -> rustls::RootCertStore
 }
 
 #[test]
-fn bundled_public_roots_cover_empty_android_store_without_changing_desktop() {
-    assert!(test_roots(false, None).is_empty());
-    let android = test_roots(true, None);
-    assert_eq!(android.roots, webpki_roots::TLS_SERVER_ROOTS);
-    assert!(!android.is_empty());
-    let config = client_config(android);
+fn bundled_public_roots_are_always_merged_with_system_roots() {
+    let merged = test_roots(true, None);
+    assert_eq!(merged.roots, webpki_roots::TLS_SERVER_ROOTS);
+    assert!(!merged.is_empty());
+    let config = client_config(merged);
     assert!(quinn::crypto::rustls::QuicClientConfig::try_from(config).is_ok());
 }
 
@@ -174,7 +173,7 @@ async fn quic_handshake(
 }
 
 #[tokio::test]
-async fn android_bundled_roots_keep_tls_and_quic_validation_strict() {
+async fn merged_system_and_bundled_roots_keep_tls_and_quic_validation_strict() {
     let (ca, valid) = identity("relay.example.invalid", 2020, 2050);
     let cases = [
         (Some(&ca.path), "relay.example.invalid", true),

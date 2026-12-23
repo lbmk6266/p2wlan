@@ -1,0 +1,241 @@
+name: Rolling Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+      - "assets/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rolling-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build rolling ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            arch: x64
+            bin_ext: .exe
+            archive: zip
+            cross_packages: ""
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            arch: x64
+            bin_ext: ""
+            archive: tar.gz
+            cross_packages: ""
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            platform: linux
+            arch: arm64
+            bin_ext: ""
+            archive: tar.gz
+            cross_packages: gcc-aarch64-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+            platform: macos
+            arch: arm64
+            bin_ext: ""
+            archive: tar.gz
+            cross_packages: ""
+          - os: macos-15
+            target: x86_64-apple-darwin
+            platform: macos
+            arch: x64
+            bin_ext: ""
+            archive: tar.gz
+            cross_packages: ""
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      P2WLAN_TARGET: ${{ matrix.target }}
+      P2WLAN_PLATFORM: ${{ matrix.platform }}
+      P2WLAN_ARCH: ${{ matrix.arch }}
+      P2WLAN_BIN_EXT: ${{ matrix.bin_ext }}
+      P2WLAN_ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross compiler
+        if: matrix.cross_packages != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.cross_packages }}
+      - name: Build CLI and daemon
+        shell: bash
+        run: cargo build -p p2wlan-cli -p p2wlan-daemon --release --target "$P2WLAN_TARGET"
+      - name: Assemble rolling package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="p2wlan-${P2WLAN_PLATFORM}-${P2WLAN_ARCH}-rolling"
+          pkg="dist-rolling/$name"
+          mkdir -p "$pkg"
+          bin_dir="target/$P2WLAN_TARGET/release"
+          cp "$bin_dir/p2wlan$P2WLAN_BIN_EXT" "$pkg/"
+          cp "$bin_dir/p2wlan-daemon$P2WLAN_BIN_EXT" "$pkg/"
+          cp LICENSE "$pkg/"
+          cp README.md "$pkg/"
+          {
+            echo "p2wlan rolling build"
+            echo "commit=${GITHUB_SHA}"
+            echo "short_commit=${GITHUB_SHA:0:7}"
+            echo "target=${P2WLAN_TARGET}"
+            echo "built_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$pkg/ROLLING-BUILD.txt"
+          chmod +x "$pkg/p2wlan$P2WLAN_BIN_EXT" "$pkg/p2wlan-daemon$P2WLAN_BIN_EXT" || true
+          if [ "$P2WLAN_ARCHIVE" = "zip" ]; then
+            powershell.exe -NoProfile -Command "Compress-Archive -Path 'dist-rolling/$name/*' -DestinationPath 'dist-rolling/$name.zip' -CompressionLevel Optimal"
+          else
+            tar -C "$pkg" -czf "dist-rolling/$name.tar.gz" .
+          fi
+          archive="dist-rolling/$name.$P2WLAN_ARCHIVE"
+          (cd dist-rolling && sha256sum "$name.$P2WLAN_ARCHIVE" > "$name.$P2WLAN_ARCHIVE.sha256")
+          echo "Rolling artifact ready: $archive"
+      - name: Upload rolling artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rolling-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist-rolling/*.zip
+            dist-rolling/*.tar.gz
+            dist-rolling/*.sha256
+          if-no-files-found: error
+
+  publish-rolling:
+    name: Publish rolling release and download page
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy-pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Download rolling artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: rolling-*
+          path: dist-rolling
+          merge-multiple: true
+      - name: Write rolling manifest and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYMANIFEST'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          root = Path('dist-rolling')
+          files = []
+          for path in sorted(root.iterdir()):
+              if not path.is_file() or path.name.endswith('.sha256') or path.name == 'ROLLING-MANIFEST.json':
+                  continue
+              data = path.read_bytes()
+              files.append({
+                  'name': path.name,
+                  'size': len(data),
+                  'sha256': hashlib.sha256(data).hexdigest(),
+              })
+          if not files:
+              raise SystemExit('no rolling artifacts found')
+          manifest = {
+              'channel': 'rolling',
+              'commit': os.environ['GITHUB_SHA'],
+              'short_commit': os.environ['GITHUB_SHA'][:7],
+              'built_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'files': files,
+          }
+          (root / 'ROLLING-MANIFEST.json').write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
+          )
+          lines = [
+              '# P2WLAN Rolling Build',
+              '',
+              f"- Commit: `{manifest['short_commit']}` ({manifest['commit']})",
+              f"- Built at: {manifest['built_at']}",
+              '- Channel: prerelease rolling build, updated on every main push',
+              '- Download page: https://lbmk6266.github.io/p2wlan/',
+              '',
+              '## Packages',
+              '',
+              '| File | Size | SHA-256 |',
+              '| --- | ---: | --- |',
+          ]
+          for item in files:
+              lines.append(f"| `{item['name']}` | {item['size']} | `{item['sha256']}` |")
+          notes = Path(os.environ['RUNNER_TEMP']) / 'rolling-notes.md'
+          notes.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          print(f"wrote {len(files)} rolling packages")
+          PYMANIFEST
+      - name: Update rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="rolling"
+          short_sha="${GITHUB_SHA:0:7}"
+          title="Rolling (${short_sha})"
+          notes="$RUNNER_TEMP/rolling-notes.md"
+          mapfile -t assets < <(find dist-rolling -maxdepth 1 -type f \
+            \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.sha256' -o -name 'ROLLING-MANIFEST.json' \) \
+            | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "no assets to publish" >&2
+            exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            while IFS= read -r old_asset; do
+              if [ -n "$old_asset" ]; then
+                gh release delete-asset "$tag" "$old_asset" --repo "$GITHUB_REPOSITORY" -y || true
+              fi
+            done < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
+              --prerelease --title "$title" --notes-file "$notes"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --prerelease --title "$title" --notes-file "$notes" "${assets[@]}"
+          fi
+          git tag -f "$tag" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$tag"
+          echo "Rolling release published: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+      - name: Prepare download page
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pages
+          cp docs/download.html pages/index.html
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: pages
+      - name: Deploy download page
+        id: deploy-pages
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>P2WLAN 滚动版下载</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --border: #e4e9f2;
+      --text: #172033;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-soft: #eaf1ff;
+      --accent: #0ea5e9;
+      --success: #059669;
+      --shadow: 0 8px 30px rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .hero {
+      background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 45%, #0ea5e9 100%);
+      color: #fff;
+      padding: 40px 20px 56px;
+    }
+    .hero-inner, main, footer { max-width: 1080px; margin: 0 auto; }
+    .hero h1 { margin: 0 0 8px; font-size: 32px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; opacity: 0.92; }
+    .hero-links { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .hero-links a {
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 14px;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .hero-links a:hover { background: rgba(255, 255, 255, 0.18); text-decoration: none; }
+    main { padding: 0 20px 48px; margin-top: -30px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 20px 24px;
+    }
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .status-main { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .badge.ok { background: #e7f8f1; color: var(--success); }
+    .badge.err { background: #fef2f2; color: #dc2626; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .meta code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; color: var(--text); }
+    button.refresh {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.refresh:hover { border-color: var(--primary); color: var(--primary); }
+    h2 { font-size: 18px; margin: 0 0 14px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card.recommended { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-title { font-size: 16px; font-weight: 700; }
+    .tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+    }
+    .file { font-size: 13px; color: var(--muted); word-break: break-all; }
+    .download {
+      display: block;
+      text-align: center;
+      background: var(--primary);
+      color: #fff;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .download:hover { background: #1d4ed8; text-decoration: none; }
+    .sha {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .sha code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sha button {
+      border: 0;
+      background: transparent;
+      color: var(--primary);
+      font-size: 11px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .guide { margin-top: 24px; }
+    .guide ul { margin: 0; padding-left: 20px; font-size: 14px; color: var(--muted); }
+    .guide li { margin-bottom: 6px; }
+    .alert { margin-top: 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
+    .alert.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .empty { color: var(--muted); font-size: 14px; }
+    footer {
+      padding: 0 20px 32px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    @media (max-width: 640px) {
+      .hero h1 { font-size: 25px; }
+      .panel { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <h1>P2WLAN 滚动版下载</h1>
+      <p>由 GitHub Actions 自动构建，main 分支每次更新后发布最新滚动构建。</p>
+      <div class="hero-links">
+        <a href="https://github.com/lbmk6266/p2wlan" target="_blank" rel="noopener">源码仓库</a>
+        <a href="https://github.com/lbmk6266/p2wlan/releases/tag/rolling" target="_blank" rel="noopener">滚动版 Release</a>
+        <a href="https://github.com/lbmk6266/p2wlan/releases/latest" target="_blank" rel="noopener">正式版 Release</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="panel status">
+      <div class="status-main">
+        <span class="badge" id="channel">滚动版</span>
+        <span class="badge ok" id="state">加载中…</span>
+        <span class="meta" id="meta">正在读取 GitHub Releases…</span>
+      </div>
+      <button class="refresh" id="refresh" type="button">立即刷新</button>
+    </div>
+
+    <div id="alert"></div>
+    <h2>选择你的平台</h2>
+    <div class="grid" id="cards"><div class="empty">正在加载构建产物…</div></div>
+
+    <div class="panel guide">
+      <h2>快速使用</h2>
+      <ul>
+        <li>Windows：下载 <code>.zip</code>，解压后运行 <code>p2wlan.exe</code>（命令行）或 <code>p2wlan-daemon.exe</code>（后台守护进程）。</li>
+        <li>Linux：下载 <code>.tar.gz</code>，执行 <code>tar -xzf 文件名</code>，然后 <code>chmod +x p2wlan p2wlan-daemon</code>。</li>
+        <li>macOS：下载对应架构的 <code>.tar.gz</code>，解压并赋予执行权限；Apple Silicon 选择 arm64，Intel 选择 x64。</li>
+        <li>每个产物均提供 <code>.sha256</code> 校验文件，下载后建议核对完整性。</li>
+        <li>滚动版为预发布通道，随 main 分支更新覆盖旧资产；需要稳定版本请使用正式版 Release。</li>
+      </ul>
+    </div>
+  </main>
+
+  <footer>P2WLAN · 滚动构建由 GitHub Actions 自动发布 · 页面每 5 分钟自动刷新</footer>
+
+  <script>
+    const API = "https://api.github.com/repos/lbmk6266/p2wlan/releases/tags/rolling";
+    const RELEASE_URL = "https://github.com/lbmk6266/p2wlan/releases/tag/rolling";
+    const PLATFORM_LABELS = {
+      windows: "Windows",
+      linux: "Linux",
+      macos: "macOS",
+      android: "Android",
+      ios: "iOS"
+    };
+    const ARCH_LABELS = { x64: "x64 / amd64", arm64: "ARM64 / Apple Silicon" };
+
+    function detectCurrentTarget() {
+      const ua = navigator.userAgent.toLowerCase();
+      let platform = null;
+      if (ua.includes("windows")) platform = "windows";
+      else if (ua.includes("mac os") || ua.includes("macintosh")) platform = "macos";
+      else if (ua.includes("linux") || ua.includes("android")) platform = "linux";
+      let arch = null;
+      if (/arm64|aarch64/.test(ua)) arch = "arm64";
+      else if (/x86_64|x64|win64|amd64/.test(ua)) arch = "x64";
+      return { platform, arch };
+    }
+
+    function esc(value) {
+      return String(value).replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+
+    function formatSize(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return "未知大小";
+      const units = ["B", "KB", "MB", "GB"];
+      let value = bytes;
+      let index = 0;
+      while (value >= 1024 && index < units.length - 1) {
+        value /= 1024;
+        index += 1;
+      }
+      return value.toFixed(index === 0 ? 0 : 1) + " " + units[index];
+    }
+
+    function parseAsset(name) {
+      const match = name.match(/^p2wlan-(windows|linux|macos|android|ios)-(x64|arm64)-rolling\.(zip|tar\.gz)$/);
+      if (!match) return null;
+      return { platform: match[1], arch: match[2], ext: match[3] };
+    }
+
+    function setStatus(stateClass, stateText, metaText) {
+      const state = document.getElementById("state");
+      state.className = "badge " + stateClass;
+      state.textContent = stateText;
+      document.getElementById("meta").innerHTML = metaText;
+    }
+
+    function showAlert(message) {
+      const box = document.getElementById("alert");
+      if (!message) {
+        box.innerHTML = "";
+        return;
+      }
+      box.innerHTML = '<div class="alert err">' + message +
+        ' <a href="' + RELEASE_URL + '" target="_blank" rel="noopener">直接打开滚动版 Release</a></div>';
+    }
+
+    async function load() {
+      const cards = document.getElementById("cards");
+      setStatus("", "加载中…", "正在读取 GitHub Releases…");
+      showAlert("");
+      try {
+        const response = await fetch(API, {
+          headers: { "Accept": "application/vnd.github+json" },
+          cache: "no-store"
+        });
+        if (response.status === 404) {
+          throw new Error("滚动版尚未发布。main 分支首次推送后会自动生成。");
+        }
+        if (!response.ok) {
+          throw new Error("GitHub API 返回 " + response.status);
+        }
+        const release = await response.json();
+        const assets = release.assets || [];
+        const byName = new Map(assets.map(asset => [asset.name, asset]));
+        const packages = assets
+          .map(asset => ({ asset, info: parseAsset(asset.name) }))
+          .filter(item => item.info);
+
+        const manifestAsset = byName.get("ROLLING-MANIFEST.json");
+        let manifest = null;
+        if (manifestAsset) {
+          try {
+            const res = await fetch(manifestAsset.browser_download_url, { cache: "no-store" });
+            if (res.ok) manifest = await res.json();
+          } catch (_) {}
+        }
+        const shortCommit = manifest && manifest.short_commit ? manifest.short_commit : "rolling";
+        const builtAt = manifest && manifest.built_at
+          ? manifest.built_at
+          : (release.published_at || release.created_at);
+        const builtText = Number.isNaN(Date.parse(builtAt))
+          ? String(builtAt)
+          : new Date(builtAt).toLocaleString("zh-CN");
+        setStatus(
+          "ok",
+          "滚动版可用",
+          "构建提交 <code>" + esc(shortCommit) +
+          "</code> · 更新时间 <code>" + esc(builtText) +
+          "</code> · 共 " + packages.length + " 个平台包"
+        );
+
+        if (!packages.length) {
+          cards.innerHTML = '<div class="empty">该滚动版暂无可识别的平台包，请查看 Release 页面。</div>';
+          return;
+        }
+
+        const current = detectCurrentTarget();
+        packages.sort((a, b) => {
+          const aMatch = a.info.platform === current.platform && a.info.arch === current.arch ? 0 : 1;
+          const bMatch = b.info.platform === current.platform && b.info.arch === current.arch ? 0 : 1;
+          if (aMatch !== bMatch) return aMatch - bMatch;
+          return a.asset.name.localeCompare(b.asset.name);
+        });
+
+        cards.innerHTML = packages.map(({ asset, info }) => {
+          const recommended = info.platform === current.platform && info.arch === current.arch;
+          const shaAsset = byName.get(asset.name + ".sha256");
+          const sha = shaAsset ? asset.name + ".sha256" : "";
+          const title = (PLATFORM_LABELS[info.platform] || info.platform) + " " + (ARCH_LABELS[info.arch] || info.arch);
+          return '<article class="card' + (recommended ? ' recommended' : '') + '">' +
+            '<div class="card-head"><span class="card-title">' + title + '</span>' +
+            (recommended ? '<span class="tag">当前设备推荐</span>' : '') + '</div>' +
+            '<div class="file">' + asset.name + ' · ' + formatSize(asset.size) + '</div>' +
+            '<a class="download" href="' + asset.browser_download_url + '" target="_blank" rel="noopener">下载 ' + info.ext.toUpperCase().replace(".GZ", ".gz") + '</a>' +
+            (sha ? '<div class="sha"><code title="' + sha + '">' + sha + '</code>' +
+              '<button type="button" data-copy="' + shaAsset.browser_download_url + '">校验文件</button></div>' : '') +
+            '</article>';
+        }).join("");
+
+        cards.querySelectorAll("button[data-copy]").forEach(button => {
+          button.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(button.getAttribute("data-copy"));
+              button.textContent = "已复制";
+              setTimeout(() => { button.textContent = "校验文件"; }, 1800);
+            } catch (_) {
+              window.open(button.getAttribute("data-copy"), "_blank", "noopener");
+            }
+          });
+        });
+      } catch (error) {
+        setStatus("err", "加载失败", "无法获取滚动版信息");
+        showAlert(String(error.message || error));
+        cards.innerHTML = '<div class="empty">请稍后重试或直接访问滚动版 Release。</div>';
+      }
+    }
+
+    document.getElementById("refresh").addEventListener("click", load);
+    load();
+    setInterval(load, 5 * 60 * 1000);
+  </script>
+</body>
+</html>

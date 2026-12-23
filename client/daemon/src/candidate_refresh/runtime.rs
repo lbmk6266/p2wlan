@@ -1,6 +1,8 @@
 pub(super) struct UdpCandidateRefreshContext {
     pub(super) udp: UdpTransport,
     pub(super) stun_servers: Vec<SocketAddr>,
+    pub(super) runtime_stun_servers: Arc<RwLock<Vec<SocketAddr>>>,
+    pub(super) stun_updated_rx: tokio::sync::watch::Receiver<u64>,
     pub(super) stun_timeout: Duration,
     pub(super) udp_advertise: Option<String>,
     pub(super) upnp_enabled: bool,
@@ -45,11 +47,12 @@ fn port_mapping_result_is_current(
 pub(super) enum RefreshWakeReason {
     Periodic,
     VolatileDeadline,
+    StunUpdated,
 }
 
 impl RefreshWakeReason {
     fn permits_full_gather(self) -> bool {
-        matches!(self, Self::Periodic)
+        matches!(self, Self::Periodic | Self::StunUpdated)
     }
 }
 
@@ -166,7 +169,9 @@ struct VolatileCandidatePublish {
 pub(super) async fn run_udp_candidate_refresh(context: UdpCandidateRefreshContext) {
     let UdpCandidateRefreshContext {
         udp,
-        stun_servers,
+        mut stun_servers,
+        runtime_stun_servers,
+        mut stun_updated_rx,
         stun_timeout,
         udp_advertise,
         upnp_enabled,
@@ -243,13 +248,42 @@ pub(super) async fn run_udp_candidate_refresh(context: UdpCandidateRefreshContex
                 // gather, so neither event is lost and only the periodic
                 // branch may start STUN/gateway discovery.
                 biased;
+                changed = stun_updated_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    RefreshWakeReason::StunUpdated
+                }
                 _ = ticker.tick() => RefreshWakeReason::Periodic,
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => RefreshWakeReason::VolatileDeadline,
             }
         } else {
-            ticker.tick().await;
-            RefreshWakeReason::Periodic
+            tokio::select! {
+                biased;
+                changed = stun_updated_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    RefreshWakeReason::StunUpdated
+                }
+                _ = ticker.tick() => RefreshWakeReason::Periodic,
+            }
         };
+
+        // Keep the gather STUN list in sync with the live runtime set. A
+        // background pending-STUN resolver may have added sources after the
+        // UDP socket instance was created; StunUpdated wakes us immediately
+        // while Periodic gathers also pick up the latest list if a notification
+        // raced with an in-flight gather.
+        stun_servers = runtime_stun_servers.read().await.clone();
+        if wake_reason == RefreshWakeReason::StunUpdated {
+            info!(
+                target: "p2wlan_daemon::candidate_refresh",
+                event = "candidate_stun_sources_updated",
+                stun_query_count = stun_servers.len(),
+                "Background STUN resolution succeeded; triggering immediate UDP candidate refresh"
+            );
+        }
 
         // Flush a coalesced volatile publication whose debounce window
         // elapsed.  The pending set is the newest committed candidate set;

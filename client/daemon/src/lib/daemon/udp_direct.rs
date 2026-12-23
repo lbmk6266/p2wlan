@@ -23,6 +23,9 @@ struct UdpDirectTaskContext {
     stun_server_specs: Vec<String>,
     udp_observer_specs: Vec<String>,
     runtime_stun_servers: Arc<RwLock<Vec<SocketAddr>>>,
+    stun_updated_tx: tokio::sync::watch::Sender<u64>,
+    stun_updated_rx: tokio::sync::watch::Receiver<u64>,
+    stun_pending_tx: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
     stun_timeout: Duration,
     udp_advertise: Option<String>,
     upnp_enabled: bool,
@@ -220,24 +223,40 @@ where
             .load(std::sync::atomic::Ordering::Acquire);
         if had_live_udp_instance {
             let (resolved_stun, resolved_observers) = tokio::join!(
-                parse_stun_servers(&ctx.stun_server_specs, ctx.stun_timeout),
+                parse_stun_servers_with_pending(&ctx.stun_server_specs, ctx.stun_timeout),
                 async {
                     if ctx.udp_observer_specs.is_empty() {
-                        Ok(Vec::new())
+                        Ok(StunResolution::default())
                     } else {
-                        parse_stun_servers(&ctx.udp_observer_specs, ctx.stun_timeout).await
+                        parse_stun_servers_with_pending(
+                            &ctx.udp_observer_specs,
+                            ctx.stun_timeout,
+                        )
+                        .await
                     }
                 },
             );
             match (resolved_stun, resolved_observers) {
-                (Ok(mut stun), Ok(observers)) => {
-                    for observer in observers {
-                        if !stun.contains(&observer) {
-                            stun.push(observer);
+                (Ok(stun), Ok(observers)) => {
+                    let mut resolved = stun.resolved;
+                    for observer in observers.resolved {
+                        if !resolved.contains(&observer) {
+                            resolved.push(observer);
                         }
                     }
-                    instance_ctx.stun_servers = stun.clone();
-                    *ctx.runtime_stun_servers.write().await = stun;
+                    let mut pending = stun.pending_specs;
+                    for spec in observers.pending_specs {
+                        if !pending.contains(&spec) {
+                            pending.push(spec);
+                        }
+                    }
+                    instance_ctx.stun_servers = resolved.clone();
+                    *ctx.runtime_stun_servers.write().await = resolved;
+                    ctx.stun_updated_tx
+                        .send_modify(|generation| *generation = generation.wrapping_add(1));
+                    if !pending.is_empty() {
+                        let _ = ctx.stun_pending_tx.send(pending);
+                    }
                     info!(
                         count = instance_ctx.stun_servers.len(),
                         "Re-resolved STUN/observer endpoints after UDP transport change"
@@ -405,7 +424,10 @@ async fn run_udp_direct_instance(
         stun_servers,
         stun_server_specs: _,
         udp_observer_specs: _,
-        runtime_stun_servers: _,
+        runtime_stun_servers,
+        stun_updated_tx: _,
+        stun_updated_rx,
+        stun_pending_tx: _,
         stun_timeout,
         udp_advertise,
         upnp_enabled,
@@ -918,6 +940,8 @@ async fn run_udp_direct_instance(
                 _ = run_udp_candidate_refresh(UdpCandidateRefreshContext {
                     udp: refresh_udp,
                     stun_servers,
+                    runtime_stun_servers,
+                    stun_updated_rx,
                     stun_timeout,
                     udp_advertise,
                     upnp_enabled,
@@ -1871,6 +1895,9 @@ mod udp_direct_tests {
             stun_server_specs: vec!["off".to_string()],
             udp_observer_specs: Vec::new(),
             runtime_stun_servers: daemon.runtime_stun_servers.clone(),
+            stun_updated_tx: tokio::sync::watch::channel(0u64).0,
+            stun_updated_rx: tokio::sync::watch::channel(0u64).1,
+            stun_pending_tx: tokio::sync::mpsc::unbounded_channel().0,
             stun_timeout: Duration::from_millis(10),
             udp_advertise: None,
             upnp_enabled: false,

@@ -239,11 +239,19 @@ const DIRECT_STARTUP_STUN_TIMEOUT: Duration = Duration::from_millis(350);
 const STARTUP_ENDPOINT_PUBLISH_BUDGET_MS: u64 = 1500;
 const PRE_SIGNAL_ENDPOINT_PUBLISH_BUDGET_MS: u64 = 1200;
 /// Public STUN fallbacks used when older configs do not specify STUN servers.
+/// Includes two mainland-China candidates alongside the global fallbacks so
+/// domestic networks have nearby STUN sources without manual configuration.
 const DEFAULT_STUN_SERVERS: &[&str] = &[
     "stun.cloudflare.com:3478",
     "stun.miwifi.com:3478",
+    "stun.chat.bilibili.com:3478",
+    "stun.hitv.com:3478",
     "stun.l.google.com:19302",
 ];
+/// Initial and maximum backoff for background retries of STUN sources whose
+/// DNS resolution timed out or failed at startup.
+const PENDING_STUN_RETRY_INITIAL: Duration = Duration::from_secs(3);
+const PENDING_STUN_RETRY_MAX: Duration = Duration::from_secs(30);
 /// Re-gather candidates often enough to notice Wi-Fi/hotspot changes.
 const CANDIDATE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// Retry candidate discovery promptly when the bounded startup STUN probe

@@ -357,20 +357,32 @@ impl Daemon {
         // (field evidence: fresh_mapping acceptance round with two
         // stun.l.google.com resolution timeouts pushing the event loop 2s
         // after peer join was already polled).
-        let (mut stun_servers, udp_observers) = if direct_workers_enabled {
+        let (mut stun_servers, udp_observers, pending_stun_specs) = if direct_workers_enabled {
             let (resolved_stun, resolved_observers) = tokio::join!(
-                parse_stun_servers(&self.config.network.stun_servers, stun_timeout),
+                parse_stun_servers_with_pending(&self.config.network.stun_servers, stun_timeout),
                 async {
                     if self.config.network.udp_observers.is_empty() {
-                        Ok(Vec::new())
+                        Ok(StunResolution::default())
                     } else {
-                        parse_stun_servers(&self.config.network.udp_observers, stun_timeout).await
+                        parse_stun_servers_with_pending(
+                            &self.config.network.udp_observers,
+                            stun_timeout,
+                        )
+                        .await
                     }
                 },
             );
-            (resolved_stun?, resolved_observers?)
+            let stun = resolved_stun?;
+            let observers = resolved_observers?;
+            let mut pending = stun.pending_specs;
+            for spec in observers.pending_specs {
+                if !pending.contains(&spec) {
+                    pending.push(spec);
+                }
+            }
+            (stun.resolved, observers.resolved, pending)
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
         for observer in &udp_observers {
             if !stun_servers.contains(observer) {
@@ -386,6 +398,31 @@ impl Daemon {
         }
         *self.runtime_stun_servers.write().await = stun_servers.clone();
         *self.runtime_stun_timeout.write().await = stun_timeout;
+        let (stun_updated_tx, stun_updated_rx) = tokio::sync::watch::channel(0u64);
+        let (pending_stun_tx, pending_stun_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+        if !pending_stun_specs.is_empty() {
+            info!(
+                "Scheduling background retry for unresolved STUN sources: {pending_stun_specs:?}"
+            );
+            let _ = pending_stun_tx.send(pending_stun_specs);
+        }
+        if direct_workers_enabled {
+            self.task_manager
+                .spawn(
+                    "stun-pending-resolver",
+                    false,
+                    run_pending_stun_retry_loop(PendingStunRetryContext {
+                        pending_rx: pending_stun_rx,
+                        resolve_timeout: stun_timeout,
+                        runtime_stun_servers: self.runtime_stun_servers.clone(),
+                        stun_updated_tx: stun_updated_tx.clone(),
+                        shutdown_rx: self.shutdown_rx.clone(),
+                        initial_backoff: PENDING_STUN_RETRY_INITIAL,
+                        max_backoff: PENDING_STUN_RETRY_MAX,
+                    }),
+                )
+                .await;
+        }
         let configured_keepalive = Duration::from_secs(self.config.network.keepalive_interval_secs);
         let keepalive_interval = if configured_keepalive.is_zero() {
             Duration::ZERO
@@ -624,6 +661,9 @@ impl Daemon {
                 stun_server_specs: self.config.network.stun_servers.clone(),
                 udp_observer_specs: self.config.network.udp_observers.clone(),
                 runtime_stun_servers: self.runtime_stun_servers.clone(),
+                stun_updated_tx,
+                stun_updated_rx,
+                stun_pending_tx,
                 stun_timeout,
                 udp_advertise,
                 upnp_enabled,

@@ -10,7 +10,8 @@
     · <a href="README.en.md">English</a>
   </p>
   <p>
-    <a href="https://github.com/yhan-sun/p2wlan/releases"><strong>下载正式发布版</strong></a>
+    <a href="https://lbmk6266.github.io/p2wlan/"><strong>下载滚动版</strong></a>
+    · <a href="https://github.com/yhan-sun/p2wlan/releases"><strong>下载正式发布版</strong></a>
     · <a href="#快速开始">快速开始</a>
     · <a href="#为什么选择-p2wlan">为什么选择 P2WLAN</a>
     · <a href="#与同类软件对比">同类软件对比</a>
