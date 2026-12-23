@@ -1,4 +1,4 @@
-name: Rolling Release
+name: 滚动版自动发布
 
 on:
   push:
@@ -17,12 +17,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build rolling ${{ matrix.platform }}-${{ matrix.arch }}
+  build_cli:
+    name: 构建命令行与守护进程（${{ matrix.platform }}-${{ matrix.arch }}）
     runs-on: ${{ matrix.os }}
-    # Windows and Linux hosted runners are reliable; macOS runners are
-    # frequently left queued for 40+ minutes, which would block the entire
-    # rolling release. macOS builds remain available in the formal release.yml.
+    # Windows 与 Linux 托管运行器稳定；macOS 运行器长期排队会阻塞整条发布链路，
+    # 因此滚动版不构建 macOS，macOS 正式安装包仍由 release.yml 提供。
     strategy:
       fail-fast: false
       matrix:
@@ -57,22 +56,23 @@ jobs:
       P2WLAN_BIN_EXT: ${{ matrix.bin_ext }}
       P2WLAN_ARCHIVE: ${{ matrix.archive }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-      - name: Install Rust
+      - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           targets: ${{ matrix.target }}
-      - name: Install cross compiler
+      - name: 安装交叉编译工具链
         if: matrix.cross_packages != ''
         run: |
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.cross_packages }}
-      - name: Build CLI and daemon
+      - name: 构建命令行与守护进程
         shell: bash
         run: cargo build -p p2wlan-cli -p p2wlan-daemon --release --target "$P2WLAN_TARGET"
-      - name: Assemble rolling package
+      - name: 打包便携版
         shell: bash
         run: |
           set -euo pipefail
@@ -85,7 +85,7 @@ jobs:
           cp LICENSE "$pkg/"
           cp README.md "$pkg/"
           {
-            echo "p2wlan rolling build"
+            echo "P2WLAN 滚动构建"
             echo "commit=${GITHUB_SHA}"
             echo "short_commit=${GITHUB_SHA:0:7}"
             echo "target=${P2WLAN_TARGET}"
@@ -99,8 +99,8 @@ jobs:
           fi
           archive="dist-rolling/$name.$P2WLAN_ARCHIVE"
           (cd dist-rolling && sha256sum "$name.$P2WLAN_ARCHIVE" > "$name.$P2WLAN_ARCHIVE.sha256")
-          echo "Rolling artifact ready: $archive"
-      - name: Upload rolling artifact
+          echo "便携版已生成：$archive"
+      - name: 上传便携版产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rolling-${{ matrix.platform }}-${{ matrix.arch }}
@@ -110,11 +110,299 @@ jobs:
             dist-rolling/*.sha256
           if-no-files-found: error
 
-  publish-rolling:
-    name: Publish rolling release and download page
-    needs: build
-    # Publish whatever the build matrix produced.
-    if: always() && needs.build.result != 'skipped'
+  build_android:
+    name: 构建安卓安装包（arm64）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: 安装 Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: 安装 Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version-file: .fvmrc
+          cache: true
+      - name: 安装 Rust 安卓编译目标
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          targets: aarch64-linux-android
+      - name: 配置 Flutter 对应的安卓 NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+          ndk_version="$(grep -RhoE 'ndkVersion[[:space:]]*=[[:space:]]*"[0-9.]+"' "$FLUTTER_ROOT/packages/flutter_tools/gradle" | head -n 1 | sed -E 's/.*"([0-9.]+)"/\1/')"
+          test -n "$ndk_version" || { echo "无法确定 Flutter 对应的安卓 NDK 版本" >&2; exit 1; }
+          ndk_root="$sdk_root/ndk/$ndk_version"
+          if [[ ! -d "$ndk_root" ]]; then
+            sdkmanager_bin="$(command -v sdkmanager || true)"
+            if [[ -z "$sdkmanager_bin" ]]; then
+              sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -n 1)"
+            fi
+            test -n "$sdkmanager_bin" || { echo "缺少 sdkmanager，无法安装安卓 NDK $ndk_version" >&2; exit 1; }
+            set +e
+            set +o pipefail
+            yes 2>/dev/null | "$sdkmanager_bin" --sdk_root="$sdk_root" "ndk;$ndk_version"
+            sdkmanager_status="${PIPESTATUS[1]}"
+            set -o pipefail
+            set -e
+            test "$sdkmanager_status" -eq 0
+          fi
+          test -d "$ndk_root" || { echo "安卓 NDK 安装失败：$ndk_root" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
+          echo "已选用安卓 NDK $ndk_version"
+      - name: 拉取 Flutter 依赖
+        working-directory: apps/flutter_client
+        run: flutter pub get
+      - name: 还原 SDK 托管文件
+        run: bash scripts/release/hermetic_build.sh restore
+      - name: 配置安卓签名
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode \
+              > apps/flutter_client/android/app/release-keystore.jks
+            chmod 600 apps/flutter_client/android/app/release-keystore.jks
+            cat > apps/flutter_client/android/key.properties <<EOF
+          storeFile=app/release-keystore.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            chmod 600 apps/flutter_client/android/key.properties
+            echo "已使用仓库稳定签名密钥构建安卓滚动版"
+          else
+            echo "P2WLAN_ALLOW_DEBUG_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
+            echo "未配置签名密钥，安卓滚动版使用调试签名；与正式版签名不同，安装前需卸载正式版"
+          fi
+      - name: 构建安卓 arm64 安装包
+        working-directory: apps/flutter_client
+        env:
+          P2WLAN_ANDROID_ABIS: arm64-v8a
+          P2WLAN_CLIENT_UPDATE_PUBLIC_KEY: ${{ vars.P2WLAN_CLIENT_UPDATE_PUBLIC_KEY }}
+        run: >
+          bash ../../scripts/release/build_flutter_client.sh apk
+          --release
+          --target-platform android-arm64
+          --split-per-abi
+          --split-debug-info build/symbols/android-arm64
+      - name: 校验架构并归档安卓安装包
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="apps/flutter_client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "$apk" || { echo "未找到安卓安装包：$apk" >&2; exit 1; }
+          actual_abis="$(unzip -Z1 "$apk" \
+            | sed -n 's#^lib/\([^/]*\)/.*#\1#p' \
+            | sort -u \
+            | paste -sd, -)"
+          if [[ "$actual_abis" != "arm64-v8a" ]]; then
+            echo "安卓安装包应仅包含 arm64-v8a，实际为：${actual_abis:-无}" >&2
+            exit 1
+          fi
+          mkdir -p dist-rolling
+          cp "$apk" dist-rolling/p2wlan-android-arm64-rolling.apk
+          (cd dist-rolling && sha256sum p2wlan-android-arm64-rolling.apk > p2wlan-android-arm64-rolling.apk.sha256)
+          echo "安卓安装包已生成：dist-rolling/p2wlan-android-arm64-rolling.apk"
+      - name: 上传安卓安装包产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rolling-android-arm64
+          path: |
+            dist-rolling/*.apk
+            dist-rolling/*.apk.sha256
+          if-no-files-found: error
+
+  build_windows_setup:
+    name: 构建 Windows 安装版（x64）
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: 准备 Windows Flutter 解压环境
+        shell: bash
+        run: bash scripts/release/prepare_windows_flutter_unzip.sh --install
+      - name: 安装 Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version-file: .fvmrc
+          cache: true
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+      - name: 启用 Windows 桌面支持
+        working-directory: apps/flutter_client
+        run: flutter config --enable-windows-desktop
+      - name: 拉取 Flutter 依赖
+        working-directory: apps/flutter_client
+        run: flutter pub get
+      - name: 还原 SDK 托管文件
+        run: bash scripts/release/hermetic_build.sh restore
+      - name: 构建 Windows 守护进程与命令行
+        run: cargo build -p p2wlan-daemon -p p2wlan-cli --release
+      - name: 构建 Windows 客户端
+        working-directory: apps/flutter_client
+        env:
+          P2WLAN_CLIENT_UPDATE_PUBLIC_KEY: ${{ vars.P2WLAN_CLIENT_UPDATE_PUBLIC_KEY }}
+        run: >
+          bash ../../scripts/release/build_flutter_client.sh windows
+          --release
+          --split-debug-info build/symbols/windows-x64
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: 还原 SDK 托管文件
+        run: bash scripts/release/hermetic_build.sh restore
+      - name: 打包 Windows 安装版
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "dist-rolling" | Out-Null
+          $releaseDir = Get-ChildItem -Path "apps\flutter_client\build\windows" -Directory -Recurse |
+            Where-Object { $_.FullName -match "\\runner\\Release$" } |
+            Select-Object -First 1
+          if (-not $releaseDir) {
+            throw "未找到 Windows Flutter 发布目录。"
+          }
+          $versionLine = Select-String -Path "apps\flutter_client\pubspec.yaml" -Pattern "^version:\s*(.+)$"
+          $version = $versionLine.Matches[0].Groups[1].Value.Split("+")[0]
+          $isccCandidates = @()
+          $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+          foreach ($base in @($programFilesX86, $env:ProgramFiles)) {
+            if ($base) {
+              $isccCandidates += (Join-Path $base "Inno Setup 6\ISCC.exe")
+            }
+          }
+          if ($env:ChocolateyInstall) {
+            $isccCandidates += (Join-Path $env:ChocolateyInstall "lib\innosetup\tools\ISCC.exe")
+          }
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            throw "安装 Inno Setup 后仍未找到 ISCC.exe。"
+          }
+          $sourceDir = $releaseDir.FullName
+          Copy-Item "target\release\p2wlan-daemon.exe" (Join-Path $sourceDir "p2wlan-daemon.exe") -Force
+          Copy-Item "target\release\p2wlan.exe" (Join-Path $sourceDir "p2wlan.exe") -Force
+          Copy-Item "scripts\windows\enable-wol.ps1" (Join-Path $sourceDir "enable-wol.ps1") -Force
+          & "apps\flutter_client\scripts\fetch_wintun.ps1" -DestinationDirectory $sourceDir -Architecture amd64
+          & "apps\flutter_client\scripts\bundle_msvc_runtime.ps1" -DestinationDirectory $sourceDir
+          foreach ($requiredFile in @("p2wlan_flutter_client.exe", "p2wlan-daemon.exe", "p2wlan.exe", "enable-wol.ps1", "wintun.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            if (-not (Test-Path (Join-Path $sourceDir $requiredFile))) {
+              throw "Windows 发布包缺少必需文件：$requiredFile"
+            }
+          }
+          $outputDir = (Resolve-Path "dist-rolling").Path
+          $iss = Join-Path $env:RUNNER_TEMP "p2wlan-rolling-windows.iss"
+          @"
+          #define SourceDir "$sourceDir"
+          #define OutputDir "$outputDir"
+          #define AppVersion "$version"
+
+          [Setup]
+          AppId={{8F4A7C21-6B3D-4E52-9A10-5C7E2D4B8F31}
+          AppName=P2WLAN 滚动版
+          AppVersion={#AppVersion}
+          AppPublisher=P2WLAN
+          DefaultDirName={autopf}\P2WLAN-Rolling
+          DefaultGroupName=P2WLAN 滚动版
+          DisableProgramGroupPage=yes
+          OutputDir={#OutputDir}
+          OutputBaseFilename=p2wlan-windows-x64-rolling-setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          PrivilegesRequired=lowest
+          PrivilegesRequiredOverridesAllowed=dialog
+          UsePreviousPrivileges=no
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayIcon={app}\p2wlan_flutter_client.exe
+
+          [Files]
+          Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\P2WLAN 滚动版"; Filename: "{app}\p2wlan_flutter_client.exe"
+          Name: "{autodesktop}\P2WLAN 滚动版"; Filename: "{app}\p2wlan_flutter_client.exe"; Tasks: desktopicon
+
+          [Tasks]
+          Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标："; Flags: unchecked
+
+          [Run]
+          Filename: "{app}\p2wlan_flutter_client.exe"; Description: "启动 P2WLAN 滚动版"; Flags: nowait postinstall skipifsilent
+
+          [Code]
+          function IsProductMachineInstall: Boolean;
+          begin
+            Result := IsAdminInstallMode and
+              (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\P2WLAN-Rolling')) = 0);
+          end;
+
+          procedure CurStepChanged(CurStep: TSetupStep);
+          var
+            Status: Integer;
+          begin
+            if (CurStep = ssPostInstall) and IsProductMachineInstall then
+            begin
+              if not Exec(ExpandConstant('{sys}\icacls.exe'),
+                          '"' + ExpandConstant('{app}') + '" /setowner *S-1-5-32-544 /T /L /Q',
+                          ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Status) or
+                 (Status <> 0) then
+                RaiseException('无法为整机安装的 P2WLAN 滚动版设置管理员所有权。');
+            end;
+          end;
+
+          procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+          var
+            Status: Integer;
+          begin
+            if (CurUninstallStep = usUninstall) and IsProductMachineInstall then
+            begin
+              if not Exec(ExpandConstant('{app}\p2wlan.exe'), 'service uninstall',
+                          ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Status) or
+                 (Status <> 0) then
+              begin
+                SuppressibleMsgBox('请以管理员身份在终端卸载 P2WLAN 开机自启服务，然后重试卸载。',
+                                   mbError, MB_OK, IDOK);
+                Abort;
+              end;
+            end;
+          end;
+          "@ | Set-Content -Path $iss -Encoding UTF8
+          & $iscc $iss
+      - name: 生成安装版校验文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f dist-rolling/p2wlan-windows-x64-rolling-setup.exe || { echo "未找到 Windows 安装版" >&2; exit 1; }
+          (cd dist-rolling && sha256sum p2wlan-windows-x64-rolling-setup.exe > p2wlan-windows-x64-rolling-setup.exe.sha256)
+      - name: 上传 Windows 安装版产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rolling-windows-setup
+          path: |
+            dist-rolling/*.exe
+            dist-rolling/*.exe.sha256
+          if-no-files-found: error
+
+  publish_rolling:
+    name: 发布滚动版与中文下载页面
+    needs: [build_cli, build_android, build_windows_setup]
+    if: always() && needs.build_cli.result == 'success'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -122,18 +410,19 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy-pages.outputs.page_url }}
+      url: ${{ steps.deploy_pages.outputs.page_url }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - name: Download rolling artifacts
+      - name: 下载滚动版产物
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: rolling-*
           path: dist-rolling
           merge-multiple: true
-      - name: Write rolling manifest and release notes
+      - name: 生成清单与中文发布说明
         shell: bash
         run: |
           set -euo pipefail
@@ -154,7 +443,7 @@ jobs:
                   'sha256': hashlib.sha256(data).hexdigest(),
               })
           if not files:
-              raise SystemExit('no rolling artifacts found')
+              raise SystemExit('未找到任何滚动版构建产物')
           manifest = {
               'channel': 'rolling',
               'commit': os.environ['GITHUB_SHA'],
@@ -167,26 +456,26 @@ jobs:
           )
           platforms = ', '.join(sorted({item['name'].split('-')[1] for item in files}))
           lines = [
-              '# P2WLAN Rolling Build',
+              '# P2WLAN 滚动版',
               '',
-              f"- Commit: `{manifest['short_commit']}` ({manifest['commit']})",
-              f"- Built at: {manifest['built_at']}",
-              f"- Platforms in this build: {platforms}",
-              '- Channel: prerelease rolling build, updated on every main push',
-              '- Download page: https://lbmk6266.github.io/p2wlan/',
+              f"- 构建提交：`{manifest['short_commit']}`（{manifest['commit']}）",
+              f"- 构建时间：{manifest['built_at']}",
+              f"- 包含平台：{platforms}",
+              '- 通道说明：预发布滚动版，main 分支每次更新后覆盖旧资产；不包含 macOS 构建',
+              '- 下载页面：https://lbmk6266.github.io/p2wlan/',
               '',
-              '## Packages',
+              '## 构建产物',
               '',
-              '| File | Size | SHA-256 |',
+              '| 文件 | 大小 | SHA-256 |',
               '| --- | ---: | --- |',
           ]
           for item in files:
               lines.append(f"| `{item['name']}` | {item['size']} | `{item['sha256']}` |")
           notes = Path(os.environ['RUNNER_TEMP']) / 'rolling-notes.md'
           notes.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-          print(f"wrote {len(files)} rolling packages")
+          print(f"已写入 {len(files)} 个滚动版构建产物的清单与说明")
           PYMANIFEST
-      - name: Update rolling release
+      - name: 更新滚动版 Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -194,13 +483,13 @@ jobs:
           set -euo pipefail
           tag="rolling"
           short_sha="${GITHUB_SHA:0:7}"
-          title="Rolling (${short_sha})"
+          title="滚动版（${short_sha}）"
           notes="$RUNNER_TEMP/rolling-notes.md"
           mapfile -t assets < <(find dist-rolling -maxdepth 1 -type f \
-            \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.sha256' -o -name 'ROLLING-MANIFEST.json' \) \
+            \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.apk' -o -name '*.exe' -o -name '*.sha256' -o -name 'ROLLING-MANIFEST.json' \) \
             | sort)
           if [ "${#assets[@]}" -eq 0 ]; then
-            echo "no assets to publish" >&2
+            echo "没有可发布的构建产物" >&2
             exit 1
           fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -218,17 +507,19 @@ jobs:
           fi
           git tag -f "$tag" "$GITHUB_SHA"
           git push -f origin "refs/tags/$tag"
-          echo "Rolling release published: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
-      - name: Prepare download page
+          echo "滚动版已发布：https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+      - name: 准备下载页面
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p pages
           cp docs/download.html pages/index.html
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
-      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - name: 上传下载页面
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
           path: pages
-      - name: Deploy download page
-        id: deploy-pages
+      - name: 部署下载页面
+        id: deploy_pages
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
