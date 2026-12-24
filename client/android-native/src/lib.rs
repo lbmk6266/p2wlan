@@ -92,6 +92,7 @@ mod android_bridge {
         shutdown_tx: watch::Sender<bool>,
         running: Arc<AtomicBool>,
         ready: Arc<AtomicBool>,
+        virtual_ip: String,
         network_change_tx: broadcast::Sender<p2pnet_daemon::AndroidNetworkChangeHint>,
         physical_network_authority: Arc<Mutex<PhysicalNetworkHintAuthority>>,
     }
@@ -745,6 +746,7 @@ mod android_bridge {
                     // before the first control request is sent.
                     let mut daemon = {
                         let _runtime_guard = runtime.enter();
+                        let virtual_ip = config.network.virtual_ip.clone();
                         let mut daemon =
                             Daemon::new_with_android_tun_mode(config, tun_fd, tun_mode);
                         fd_owned_by_thread = false;
@@ -758,6 +760,7 @@ mod android_bridge {
                             shutdown_tx: daemon.shutdown_sender(),
                             running: Arc::clone(&running_for_thread),
                             ready: Arc::clone(&ready_for_thread),
+                            virtual_ip,
                             network_change_tx: network_change_tx_for_thread.clone(),
                             physical_network_authority: Arc::clone(
                                 &physical_network_authority_for_thread,
@@ -841,6 +844,32 @@ mod android_bridge {
             true
         } else {
             false
+        }
+    }
+
+    /// Verify that the platform VPN interface still owns the local overlay
+    /// address. On some OEM stacks the detached TUN fd remains open after the
+    /// interface address/route is lost, so the daemon looks connected while no
+    /// application packets can enter or leave the TUN. Binding the VIP fails
+    /// with `AddrNotAvailable` (EADDRNOTAVAIL) in exactly that state.
+    fn tunnel_address_healthy() -> bool {
+        let virtual_ip = {
+            let guard = runtime_slot()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match guard.as_ref() {
+                Some(handle) if handle.running.load(Ordering::Acquire) => {
+                    handle.virtual_ip.clone()
+                }
+                _ => return true,
+            }
+        };
+        let Ok(ip) = virtual_ip.parse::<std::net::Ipv4Addr>() else {
+            return true;
+        };
+        match std::net::UdpSocket::bind((ip, 0)) {
+            Ok(_) => true,
+            Err(error) => error.kind() != io::ErrorKind::AddrNotAvailable,
         }
     }
 
@@ -1109,6 +1138,18 @@ mod android_bridge {
         _object: JObject<'_>,
     ) -> jboolean {
         if runtime_ready() {
+            1
+        } else {
+            0
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_p2wlan_1flutter_1client_P2wlanNative_nativeIsTunnelAddressHealthy(
+        _env: JNIEnv<'_>,
+        _object: JObject<'_>,
+    ) -> jboolean {
+        if tunnel_address_healthy() {
             1
         } else {
             0

@@ -41,6 +41,9 @@ class P2wlanVpnService : VpnService() {
         private const val MAX_AUTOMATIC_RESTARTS = 8
         private const val HEALTHY_RUNTIME_RESET_DELAY_MS = 30_000L
         private const val NATIVE_MONITOR_INTERVAL_MS = 250L
+        private const val TUNNEL_HEALTH_CHECK_INTERVAL_MS = 5_000L
+        private const val TUNNEL_UNHEALTHY_STREAK_LIMIT = 3
+        private const val TUNNEL_REBUILD_COOLDOWN_MS = 60_000L
         const val ACTION_START = "com.example.p2wlan_flutter_client.action.START"
         const val ACTION_START_IF_IDLE = "com.example.p2wlan_flutter_client.action.START_IF_IDLE"
         const val ACTION_STOP = "com.example.p2wlan_flutter_client.action.STOP"
@@ -123,6 +126,8 @@ class P2wlanVpnService : VpnService() {
     private var lastRequestJson: String? = null
     private var restartRunnable: Runnable? = null
     private var restartAttempts = 0
+    private var tunnelUnhealthyStreak = 0
+    private var lastTunnelRebuildAtElapsedMs = 0L
     @Volatile
     private var explicitStop = false
     private val physicalNetworkReducer = PhysicalNetworkIdentityReducer()
@@ -273,7 +278,13 @@ class P2wlanVpnService : VpnService() {
                 .setBlocking(experiment.tunMode == AndroidTunMode.DEDICATED_BLOCKING)
                 // Only the overlay is captured. Public control/relay endpoints
                 // never match this route and therefore stay on Wi-Fi/mobile.
-                .addAddress(address, overlay.second)
+                // Configure only the local interface address as /32. Some OEM
+                // VPN stacks (observed on HONOR/MagicOS) fail to install a
+                // bindable local address when addAddress uses the full /16
+                // overlay prefix, which leaves the TUN fd alive while the
+                // kernel has neither a local VIP nor working overlay routes.
+                // The /16 overlay traffic is routed explicitly via addRoute.
+                .addAddress(address, 32)
                 .addRoute(overlay.first, overlay.second)
 
             val established = builder.establish()
@@ -309,6 +320,7 @@ class P2wlanVpnService : VpnService() {
             publishLifecycle(bridgeTransition)
             nativeStartedAtElapsedMs = SystemClock.elapsedRealtime()
             nativeReadyObserved = false
+            tunnelUnhealthyStreak = 0
             serviceRunning = true
             // Capture this callback's bridge owner. A late callback from a
             // previous bridge remains stale even if the service object itself
@@ -430,6 +442,7 @@ class P2wlanVpnService : VpnService() {
         val ownerServiceIncarnation = serviceIncarnation
         val thread = Thread({
             try {
+                var ticksSinceHealthCheck = 0
                 while (
                     serviceRunning &&
                     isCurrentServiceOwner() &&
@@ -461,6 +474,14 @@ class P2wlanVpnService : VpnService() {
                             )
                             scheduleHealthyBudgetReset(generation, ownerServiceIncarnation)
                         }
+                    }
+                    ticksSinceHealthCheck += 1
+                    if (nativeReadyObserved &&
+                        ticksSinceHealthCheck * NATIVE_MONITOR_INTERVAL_MS >=
+                        TUNNEL_HEALTH_CHECK_INTERVAL_MS
+                    ) {
+                        ticksSinceHealthCheck = 0
+                        checkTunnelAddressHealth(generation, ownerServiceIncarnation)
                     }
                     Thread.sleep(NATIVE_MONITOR_INTERVAL_MS)
                 }
@@ -516,6 +537,77 @@ class P2wlanVpnService : VpnService() {
         monitorThread?.interrupt()
         monitorThread = null
         cancelHealthyBudgetReset()
+    }
+
+    /**
+     * Some OEM VPN stacks keep the detached TUN fd alive after dropping the
+     * interface's local address/route. The daemon then still appears connected
+     * while no application packets can enter or leave the TUN, producing a
+     * fake "direct" connection. Detect the lost VIP and re-establish the VPN.
+     */
+    private fun checkTunnelAddressHealth(generation: Long, ownerServiceIncarnation: Long) {
+        if (P2wlanNative.isTunnelAddressHealthy()) {
+            tunnelUnhealthyStreak = 0
+            return
+        }
+        tunnelUnhealthyStreak += 1
+        if (tunnelUnhealthyStreak < TUNNEL_UNHEALTHY_STREAK_LIMIT) return
+        tunnelUnhealthyStreak = 0
+        mainHandler.post {
+            if (!serviceRunning ||
+                !isCurrentServiceOwner() ||
+                !lifecycleCoordinator.acceptsServiceCallback(ownerServiceIncarnation) ||
+                generation != monitorGeneration ||
+                explicitStop
+            ) return@post
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastTunnelRebuildAtElapsedMs < TUNNEL_REBUILD_COOLDOWN_MS) return@post
+            lastTunnelRebuildAtElapsedMs = now
+            rebuildVpn("tunnel_local_address_lost")
+        }
+    }
+
+    private fun rebuildVpn(reason: String) {
+        val requestJson = lastRequestJson ?: return
+        val bridge = ownedBridgeIncarnation
+        Log.w(TAG, "event=android_vpn_rebuild_requested reason=$reason bridge_incarnation=$bridge")
+        serviceError = "Android VPN 隧道地址失效，正在自动重建（$reason）"
+        // Stop the monitor first so the old runtime exit cannot schedule a
+        // competing automatic restart while this rebuild is in progress.
+        stopMonitor()
+        if (bridge > 0L &&
+            P2wlanNative.incarnation() == bridge &&
+            P2wlanNative.isRunning()
+        ) {
+            P2wlanNative.stop(bridge)
+        }
+        releaseWifiLatencyMode()
+        if (bridge > 0L) {
+            publishLifecycle(lifecycleCoordinator.detachBridge(bridge))
+            ownedBridgeIncarnation = 0L
+        }
+        // nativeStart fails closed while the previous Rust runtime still owns
+        // the slot, so wait briefly for its shutdown before creating a new TUN.
+        Thread({
+            val deadline = SystemClock.elapsedRealtime() + 3_000L
+            while (SystemClock.elapsedRealtime() < deadline &&
+                P2wlanNative.isRunning() &&
+                serviceRunning &&
+                isCurrentServiceOwner() &&
+                !explicitStop
+            ) {
+                Thread.sleep(100L)
+            }
+            mainHandler.post {
+                if (!serviceRunning || !isCurrentServiceOwner() || explicitStop) return@post
+                if (P2wlanNative.isRunning()) {
+                    Log.w(TAG, "event=android_vpn_rebuild_deferred reason=old_runtime_still_running")
+                    scheduleAutomaticRestart(requestJson, serviceError ?: reason)
+                    return@post
+                }
+                startVpn(requestJson)
+            }
+        }, "p2wlan-vpn-rebuild").start()
     }
 
     /**

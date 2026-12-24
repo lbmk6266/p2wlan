@@ -151,6 +151,22 @@ internal object P2wlanNative {
         }
     }
 
+    /**
+     * False when the kernel no longer recognizes the local overlay VIP while
+     * the detached TUN fd is still alive (EADDRNOTAVAIL). The VPN service must
+     * then re-establish its interface instead of leaving a silent half-dead
+     * tunnel.
+     */
+    fun isTunnelAddressHealthy(): Boolean {
+        if (!ensureLoaded()) return true
+        return try {
+            nativeIsTunnelAddressHealthy()
+        } catch (error: Throwable) {
+            Log.w(TAG, "无法读取 Android VPN 隧道地址状态", error)
+            true
+        }
+    }
+
     fun lastError(): String? {
         if (!ensureLoaded()) return loadError
         return try {
@@ -218,6 +234,8 @@ internal object P2wlanNative {
     private external fun nativeIsRunning(): Boolean
 
     private external fun nativeIsReady(): Boolean
+
+    private external fun nativeIsTunnelAddressHealthy(): Boolean
 
     private external fun nativeLastError(): String?
 

@@ -536,6 +536,49 @@ void main() {
     expect(peer.latencyMs, isNull);
   });
 
+  test('one-way inbound business traffic is never rendered as a verified direct path', () {
+    final oneWay = PeerSnapshot.fromJson({
+      'node_id': 'one-way-peer',
+      'device_name': 'phone',
+      'virtual_ip': '10.20.0.8',
+      'online': true,
+      'state': 'direct',
+      'active_path': 'direct',
+      'direct_type': 'public_udp',
+      'bytes_sent': 0,
+      'bytes_received': 684,
+      'direct': <String, dynamic>{},
+      'relay': <String, dynamic>{},
+      'current_path_selection': {
+        'path': 'direct',
+        'direct_confirmed': true,
+      },
+    });
+    expect(oneWay.path, 'probing');
+    expect(oneWay.connectionType, 'probing');
+    expect(oneWay.isDirectVerified, isFalse);
+
+    final bidirectional = PeerSnapshot.fromJson({
+      'node_id': 'two-way-peer',
+      'device_name': 'studio',
+      'virtual_ip': '10.20.0.30',
+      'online': true,
+      'state': 'direct',
+      'active_path': 'direct',
+      'direct_type': 'public_udp',
+      'bytes_sent': 120,
+      'bytes_received': 684,
+      'direct': <String, dynamic>{},
+      'relay': <String, dynamic>{},
+      'current_path_selection': {
+        'path': 'direct',
+        'direct_confirmed': true,
+      },
+    });
+    expect(bidirectional.path, 'direct');
+    expect(bidirectional.isDirectVerified, isTrue);
+  });
+
   test('AppLanguage resolves OS locale tags across all supported languages and falls back to en', () {
     expect(
       AppLanguage.resolveFromLocaleTags(const [

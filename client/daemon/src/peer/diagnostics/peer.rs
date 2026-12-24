@@ -377,7 +377,7 @@ impl PeerDiagnostics {
         let public_mapping_stable = direct_type == DirectPathType::PublicUdp;
         let is_overlay_direct = direct_type == DirectPathType::Overlay;
         let is_relay = direct_type == DirectPathType::Relay;
-        let warning = is_overlay_direct
+        let mut warning = is_overlay_direct
             .then(|| "direct path is overlay/utun, not public NAT traversal".to_string());
 
         let default_local_capabilities = NatCapabilities::default();
@@ -447,6 +447,20 @@ impl PeerDiagnostics {
         let udp_firewall_status = run
             .and_then(|r| r.firewall.lock().ok().map(|v| *v))
             .unwrap_or_default();
+        // A path is only usable when business traffic was observed in both
+        // directions. Receiving inbound business packets while never sending a
+        // single outbound byte proves the local TUN egress is broken (for
+        // example an Android VPN whose local address/route vanished), so
+        // reporting Direct/Relay here would render a fake connection.
+        let bytes_sent = conn.bytes_sent.get();
+        let bytes_received = conn.bytes_received.get();
+        if active_path.is_some() && bytes_sent == 0 && bytes_received > 0 {
+            active_path = None;
+            warning = Some(
+                "local_tunnel_egress_unavailable: inbound business traffic without any outbound bytes"
+                    .to_string(),
+            );
+        }
         let route = match active_path {
             Some(NetworkPath::Relay) => Some((
                 if conn
@@ -531,8 +545,8 @@ impl PeerDiagnostics {
             connected_for_ms: conn
                 .connected_at
                 .map(|connected_at| duration_millis(connected_at.elapsed())),
-            bytes_sent: conn.bytes_sent.get(),
-            bytes_received: conn.bytes_received.get(),
+            bytes_sent,
+            bytes_received,
             relay_server: conn.relay_server.clone(),
             candidates: conn.candidates.clone(),
             direct: PathHealthDiagnostics::from(&conn.direct_health),

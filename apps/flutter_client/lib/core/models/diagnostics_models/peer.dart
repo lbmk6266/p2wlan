@@ -130,6 +130,15 @@ class PeerSnapshot {
 
   String get path {
     if (!online) return 'offline';
+    // A usable business path must carry traffic in both directions. When this
+    // host received business packets but never sent any, its local VPN/TUN
+    // egress is broken; showing Direct/Relay here would be a fake connection.
+    if (bytesSentReported &&
+        bytesSent == 0 &&
+        bytesReceivedReported &&
+        bytesReceived > 0) {
+      return 'probing';
+    }
     // A daemon state/selection is not a usable path until the corresponding
     // encrypted evidence is present. Fail closed so a relay reconnect or a
     // candidate probe cannot be rendered as an established connection.
