@@ -858,9 +858,7 @@ mod android_bridge {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match guard.as_ref() {
-                Some(handle) if handle.running.load(Ordering::Acquire) => {
-                    handle.virtual_ip.clone()
-                }
+                Some(handle) if handle.running.load(Ordering::Acquire) => handle.virtual_ip.clone(),
                 _ => return true,
             }
         };
