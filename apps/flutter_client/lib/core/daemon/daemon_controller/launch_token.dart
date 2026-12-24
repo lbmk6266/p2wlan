@@ -136,58 +136,6 @@ extension DaemonControllerLaunchToken on DaemonController {
     String path, {
     bool directory = false,
   }) async {
-    if (Platform.isWindows) {
-      // Use SIDs rather than USERNAME/domain strings: a UAC prompt can be
-      // completed with another administrator account, and name resolution is
-      // locale/domain dependent. Include the local Administrators group so an
-      // alternate UAC account can consume the one-shot token. It is deleted
-      // immediately after startup and is never a credential store.
-      final quotedPath = _powershellSingleQuoted(path);
-      final result = await _runWindowsPowerShell(
-        // Do not depend on Get-Acl/Set-Acl from Microsoft.PowerShell.Security:
-        // some non-interactive Windows children cannot load that module even
-        // though the underlying .NET access-control APIs are available.
-        '\$path = $quotedPath; '
-        'if (\'$directory\' -eq \'True\') { '
-        '\$acl = [System.IO.Directory]::GetAccessControl(\$path) '
-        '} else { '
-        '\$acl = [System.IO.File]::GetAccessControl(\$path) }; '
-        // Remove inherited and pre-existing explicit ACEs first.  `/grant:r`
-        // alone only replaces grants for the two named SIDs and can leave a
-        // stale explicit Everyone/Users entry behind on a directory created
-        // by an older build.
-        '\$acl.SetAccessRuleProtection(\$true, \$false); '
-        'foreach (\$rule in @(\$acl.Access)) { '
-        '[void]\$acl.RemoveAccessRuleSpecific(\$rule) }; '
-        '\$currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User; '
-        '\$adminSid = [System.Security.Principal.SecurityIdentifier]::new(\'S-1-5-32-544\'); '
-        '\$systemSid = [System.Security.Principal.SecurityIdentifier]::new(\'S-1-5-18\'); '
-        '\$rights = [System.Security.AccessControl.FileSystemRights]::FullControl; '
-        '\$inheritance = [System.Security.AccessControl.InheritanceFlags]::None; '
-        'if (\'$directory\' -eq \'True\') { '
-        '\$inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor '
-        '[System.Security.AccessControl.InheritanceFlags]::ObjectInherit }; '
-        '\$propagation = [System.Security.AccessControl.PropagationFlags]::None; '
-        '\$allow = [System.Security.AccessControl.AccessControlType]::Allow; '
-        '\$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(\$currentSid, \$rights, \$inheritance, \$propagation, \$allow)); '
-        '\$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(\$adminSid, \$rights, \$inheritance, \$propagation, \$allow)); '
-        '\$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(\$systemSid, \$rights, \$inheritance, \$propagation, \$allow)); '
-        'if (\'$directory\' -eq \'True\') { '
-        '[System.IO.Directory]::SetAccessControl(\$path, \$acl) '
-        '} else { '
-        '[System.IO.File]::SetAccessControl(\$path, \$acl) }',
-      );
-      if (result.exitCode != 0) {
-        throw WindowsAclProtectionException(
-          directory: directory,
-          exitCode: result.exitCode,
-          stdout: result.stdout.toString(),
-          stderr: result.stderr.toString(),
-        );
-      }
-      return;
-    }
-
     final kind = await FileSystemEntity.type(path, followLinks: false);
     if (kind !=
         (directory
@@ -195,6 +143,27 @@ extension DaemonControllerLaunchToken on DaemonController {
             : FileSystemEntityType.file)) {
       throw const UnsafeLaunchPathException();
     }
+    if (Platform.isWindows) {
+      // Use SIDs rather than USERNAME/domain strings: a UAC prompt can be
+      // completed with another administrator account, and name resolution is
+      // locale/domain dependent. Native SetNamedSecurityInfoW replaces the
+      // DACL with exactly three explicit Allow FullControl ACEs (current
+      // user, BUILTIN\Administrators, SYSTEM) and marks it protected from
+      // inheritance. It avoids spawning PowerShell on this hot startup path:
+      // a cold PowerShell start could exceed the helper timeout before any
+      // file was prepared.
+      final errorCode = windowsProtectPath(path, directory: directory);
+      if (errorCode != 0) {
+        throw WindowsAclProtectionException(
+          directory: directory,
+          exitCode: errorCode ?? -1,
+          stdout: '',
+          stderr: 'SetNamedSecurityInfoW failed (win32_error=$errorCode)',
+        );
+      }
+      return;
+    }
+
     final result = await Process.run('/bin/chmod', [
       directory ? '700' : '600',
       path,

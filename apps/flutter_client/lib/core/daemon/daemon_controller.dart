@@ -11,6 +11,7 @@ import '../build_info.dart';
 import '../capabilities/permission_preflight.dart';
 import '../models/diagnostics_models.dart';
 import '../platform/native_platform.dart';
+import '../platform/windows_identity.dart';
 import '../security/redactor.dart';
 import 'diagnostics_auth.dart';
 import 'runtime_identity.dart';
@@ -334,8 +335,23 @@ class DaemonController {
     bool interactive = true,
     bool Function()? launchAllowed,
   }) async {
+    _lastDaemonBuildInfo = null;
+    final startupTrace = _startupTrace = _supportsProcessControl
+        ? WindowsStartupTrace(
+            _defaultLogDir(),
+            platform: Platform.operatingSystem,
+          )
+        : null;
+    if (startupTrace != null) {
+      await startupTrace.open();
+      await startupTrace.startRequested();
+    }
     final connectionError = settings.connectionRequirementError;
     if (connectionError != null) {
+      await startupTrace?.failure(
+        0,
+        DaemonStartupFailureCode.startupConfigInvalid.value,
+      );
       return DaemonCommandResult(
         ok: false,
         message: connectionError,
@@ -346,6 +362,7 @@ class DaemonController {
       if (Platform.isAndroid ||
           Platform.isIOS ||
           roomProfileId(settings) != roomInstanceId) {
+        await startupTrace?.failure(0, 'RUNTIME_IDENTITY_MISMATCH');
         return const DaemonCommandResult(
           ok: false,
           message: '房间运行时身份或平台不匹配，已拒绝启动。',
@@ -371,20 +388,21 @@ class DaemonController {
     }
     if (preserveRunning) {
       if (await _primaryRuntimeMayExist(settings.diagnosticsUrl)) {
+        await startupTrace?.detail(
+          'start deferred: existing primary runtime may exist',
+        );
+        await startupTrace?.failure(0, 'RUNTIME_OCCUPIED');
         return _startOccupied;
       }
-      if (launchAllowed?.call() == false) return _startChanged;
+      if (launchAllowed?.call() == false) {
+        await startupTrace?.detail(
+          'start aborted: launch superseded before binary probe',
+        );
+        await startupTrace?.failure(0, 'LAUNCH_SUPERSEDED');
+        return _startChanged;
+      }
     }
-    _lastDaemonBuildInfo = null;
-    final startupTrace = _startupTrace = _supportsProcessControl
-        ? WindowsStartupTrace(
-            _defaultLogDir(),
-            platform: Platform.operatingSystem,
-          )
-        : null;
     if (startupTrace != null) {
-      await startupTrace.open();
-      await startupTrace.startRequested();
       try {
         final preflight = await runPermissionPreflight();
         await startupTrace.detail(

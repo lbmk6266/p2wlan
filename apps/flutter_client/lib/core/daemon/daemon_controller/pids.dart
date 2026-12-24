@@ -33,6 +33,14 @@ extension DaemonControllerPids on DaemonController {
   /// diagnostics are still unavailable. Match all same-owner primary PIDs;
   /// concurrent rooms use distinct logs and are intentionally excluded.
   Future<bool> _primaryRuntimeMayExist(String diagnosticsUrl) async {
+    if (Platform.isWindows &&
+        windowsHasProcessNamed('${DaemonController.daemonBinaryName}.exe') ==
+            false) {
+      // No daemon image exists at all, so a slow CIM/PowerShell query has
+      // nothing to find. Only a live diagnostics listener can still occupy
+      // the primary slot (for example a listener under another image name).
+      return _diagnosticsApi.fetchHealth(diagnosticsUrl);
+    }
     try {
       final pids = Platform.isWindows
           ? await _findWindowsDaemonPids(requireReliableScan: true)
@@ -259,8 +267,16 @@ extension DaemonControllerPids on DaemonController {
     bool requireReliableScan = false,
   }) async {
     if (!Platform.isWindows) return const <int>[];
+    // A native Toolhelp snapshot rules out the common cold-start case without
+    // paying for a Windows PowerShell start; only query command lines when a
+    // p2wlan-daemon.exe image actually exists.
+    if (windowsHasProcessNamed('${DaemonController.daemonBinaryName}.exe') ==
+        false) {
+      return const <int>[];
+    }
     final result = await _runWindowsPowerShell(
       '''@(Get-CimInstance Win32_Process -Filter "Name = 'p2wlan-daemon.exe'" -ErrorAction ${requireReliableScan ? 'Stop' : 'SilentlyContinue'}) | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress''',
+      timeout: const Duration(seconds: 30),
     );
     if (result.exitCode != 0) {
       if (requireReliableScan) throw StateError('Room process query failed');
@@ -426,6 +442,8 @@ extension DaemonControllerPids on DaemonController {
 
   Future<bool> _isWindowsAdministrator() async {
     if (!Platform.isWindows) return false;
+    final native = windowsIsElevatedAdministrator();
+    if (native != null) return native;
     final result = await _runWindowsPowerShell(
       '[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
     );
@@ -436,7 +454,7 @@ extension DaemonControllerPids on DaemonController {
   @visibleForTesting
   Future<ProcessResult> runWindowsPowerShellForTesting(
     String script, {
-    Duration timeout = const Duration(seconds: 10),
+    Duration timeout = const Duration(seconds: 20),
   }) => _runWindowsPowerShell(script, timeout: timeout);
 
   /// Run a Windows helper as a normal short-lived child process.
@@ -447,7 +465,7 @@ extension DaemonControllerPids on DaemonController {
   /// they must not be used for helpers whose result controls startup.
   Future<ProcessResult> _runWindowsPowerShell(
     String script, {
-    Duration timeout = const Duration(seconds: 10),
+    Duration timeout = const Duration(seconds: 20),
   }) async {
     final windir = Platform.environment['WINDIR']?.trim();
     final executable = windir == null || windir.isEmpty

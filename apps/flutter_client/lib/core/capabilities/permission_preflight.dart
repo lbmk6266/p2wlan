@@ -9,6 +9,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../platform/windows_identity.dart';
+
 /// One real permission check (label + status + human detail).
 class PermissionCheck {
   const PermissionCheck({
@@ -307,6 +309,11 @@ int? _effectiveUserId() {
 
 Future<bool> _isWindowsAdministrator() async {
   if (!Platform.isWindows) return false;
+  // Check the process token directly; spawning Windows PowerShell here made
+  // the preflight depend on a cold PowerShell start and misreport an
+  // elevated client as non-elevated when it exceeded its short timeout.
+  final native = windowsIsElevatedAdministrator();
+  if (native != null) return native;
   Process? process;
   try {
     final windir = Platform.environment['WINDIR']?.trim();

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:p2wlan_flutter_client/core/api/diagnostics_api.dart';
 import 'package:p2wlan_flutter_client/core/daemon/daemon_controller.dart';
 import 'package:p2wlan_flutter_client/core/daemon/windows_process.dart';
+import 'package:p2wlan_flutter_client/core/platform/windows_identity.dart';
 
 void main() {
   test('startup accepts only the launched live daemon identity', () {
@@ -319,6 +320,21 @@ void main() {
       expect(rule['allow'], 'Allow', reason: diagnostic);
       expect(rule['rights'], 'FullControl', reason: diagnostic);
     }
+  }, skip: !Platform.isWindows);
+
+  test('native Windows identity and process helpers avoid PowerShell', () {
+    final sid = windowsCurrentUserSid();
+    expect(sid, isNotNull);
+    expect(sid, matches(RegExp(r'^S-\d-\d+(?:-\d+)+$')));
+    expect(windowsIsElevatedAdministrator(), isA<bool>());
+    final selfName = Platform.resolvedExecutable.split(RegExp(r'[/\\]')).last;
+    expect(windowsHasProcessNamed(selfName), isTrue);
+    expect(
+      windowsHasProcessNamed(
+        'p2wlan-missing-${DateTime.now().microsecondsSinceEpoch}.exe',
+      ),
+      isFalse,
+    );
   }, skip: !Platform.isWindows);
 
   test('trusted fresh child resolves identity through Win32', () async {

@@ -253,12 +253,22 @@ extension DaemonControllerElevation on DaemonController {
 
   Future<String?> _windowsCurrentUserSid() async {
     if (!Platform.isWindows) return null;
+    final sidPattern = RegExp(r'^S-\d-\d+(?:-\d+)+$');
+    // Win32 token lookup is local and takes well under a millisecond. Do not
+    // put a cold PowerShell start (which can exceed ten seconds) in front of
+    // the very first startup file operation.
+    final nativeSid = windowsCurrentUserSid();
+    if (nativeSid != null && sidPattern.hasMatch(nativeSid)) {
+      await _startupTrace?.detail('04 current_sid source=win32_token');
+      return nativeSid;
+    }
     final result = await _runWindowsPowerShell(
       '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+      timeout: const Duration(seconds: 25),
     );
     if (result.exitCode != 0) return null;
     final sid = result.stdout.toString().trim();
-    return RegExp(r'^S-\d-\d+(?:-\d+)+$').hasMatch(sid) ? sid : null;
+    return sidPattern.hasMatch(sid) ? sid : null;
   }
 
   String _startFailureMessage(Object error) {
