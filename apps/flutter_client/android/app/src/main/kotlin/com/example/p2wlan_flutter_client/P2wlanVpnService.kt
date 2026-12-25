@@ -20,6 +20,11 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.SocketException
+import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -42,8 +47,9 @@ class P2wlanVpnService : VpnService() {
         private const val HEALTHY_RUNTIME_RESET_DELAY_MS = 30_000L
         private const val NATIVE_MONITOR_INTERVAL_MS = 250L
         private const val TUNNEL_HEALTH_CHECK_INTERVAL_MS = 5_000L
-        private const val TUNNEL_UNHEALTHY_STREAK_LIMIT = 3
-        private const val TUNNEL_REBUILD_COOLDOWN_MS = 60_000L
+    private const val TUNNEL_UNHEALTHY_STREAK_LIMIT = 3
+    private const val TUNNEL_REBUILD_COOLDOWN_MS = 60_000L
+    private const val DAEMON_DIAGNOSTICS_PORT = 39277
         const val ACTION_START = "com.example.p2wlan_flutter_client.action.START"
         const val ACTION_START_IF_IDLE = "com.example.p2wlan_flutter_client.action.START_IF_IDLE"
         const val ACTION_STOP = "com.example.p2wlan_flutter_client.action.STOP"
@@ -550,19 +556,74 @@ class P2wlanVpnService : VpnService() {
     }
 
     /**
+     * Read the VIP actually registered with the control plane from the local
+     * daemon diagnostics endpoint. The native bridge's startup config still
+     * holds the pre-registration (default) VIP, so it cannot be used to detect
+     * a VPN TUN / control-assigned VIP mismatch.
+     */
+    private fun daemonAssignedVirtualIp(): String? {
+        val requestJson = lastRequestJson ?: return null
+        val request = runCatching { JSONObject(requestJson) }.getOrNull() ?: return null
+        val authCandidates = LinkedHashSet<String>()
+        request.optString("diagnostics_auth_path").trim().takeIf { it.isNotEmpty() }
+            ?.let { authCandidates.add(it) }
+        runCatching {
+            File(RoomProfilePaths.configPath(filesDir, request)).parentFile?.let { parent ->
+                authCandidates.add(File(parent, "p2wlan-daemon.diag-auth").absolutePath)
+            }
+        }
+        authCandidates.add(File(File(filesDir, "p2wlan"), "p2wlan-daemon.diag-auth").absolutePath)
+        val token = authCandidates.asSequence()
+            .mapNotNull { path -> runCatching { File(path).readText().trim() }.getOrNull()?.ifEmpty { null } }
+            .firstOrNull() ?: return null
+        val connection = (URL("http://127.0.0.1:$DAEMON_DIAGNOSTICS_PORT/status")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Authorization", "Bearer $token")
+            connectTimeout = 1_500
+            readTimeout = 1_500
+            useCaches = false
+        }
+        return try {
+            if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                validIpv4(JSONObject(body).optString("virtual_ip"))
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** A bindable local address proves the kernel actually owns the overlay VIP. */
+    private fun isLocalOverlayAddressBindable(ip: String): Boolean {
+        return try {
+            DatagramSocket(InetAddress.getByName(ip), 0).use { true }
+        } catch (_: SocketException) {
+            false
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /**
      * The Android VPN local address must match the VIP the Rust daemon
      * registered with the control plane. For personal networks the VIP is
      * assigned during daemon startup, so a start request with an empty
      * virtual_ip falls back to 10.20.0.1 while the daemon registers e.g.
-     * 10.20.0.5. The kernel then has no local address for the daemon VIP and
+     * 10.20.0.7. The kernel then has no local address for the daemon VIP and
      * application packets leave the TUN with a spoofed overlay source IP that
      * the daemon drops. Detect both a lost local address and a VIP mismatch,
      * adopt the assigned VIP, and re-establish the VPN.
      */
     private fun checkTunnelAddressHealth(generation: Long, ownerServiceIncarnation: Long) {
-        val assignedIp = P2wlanNative.assignedVirtualIp()
-        val addressMatches = assignedIp == null || assignedIp == tunnelAddress
-        if (P2wlanNative.isTunnelAddressHealthy() && addressMatches) {
+        val assignedIp = daemonAssignedVirtualIp() ?: return
+        val addressMatches = assignedIp == tunnelAddress
+        val bindable = isLocalOverlayAddressBindable(assignedIp)
+        if (addressMatches && bindable) {
             tunnelUnhealthyStreak = 0
             return
         }
@@ -578,8 +639,8 @@ class P2wlanVpnService : VpnService() {
             ) return@post
             val now = SystemClock.elapsedRealtime()
             if (now - lastTunnelRebuildAtElapsedMs < TUNNEL_REBUILD_COOLDOWN_MS) return@post
-            val mismatchedIp =
-                P2wlanNative.assignedVirtualIp()?.takeIf { it != tunnelAddress }
+            val currentAssigned = daemonAssignedVirtualIp() ?: assignedIp
+            val mismatchedIp = currentAssigned.takeIf { it != tunnelAddress }
             if (mismatchedIp != null) {
                 lastRequestJson?.let { json ->
                     runCatching {
