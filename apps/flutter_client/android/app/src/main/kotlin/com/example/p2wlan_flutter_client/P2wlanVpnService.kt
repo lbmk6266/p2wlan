@@ -568,7 +568,7 @@ class P2wlanVpnService : VpnService() {
         request.optString("diagnostics_auth_path").trim().takeIf { it.isNotEmpty() }
             ?.let { authCandidates.add(it) }
         runCatching {
-            File(RoomProfilePaths.configPath(filesDir, request)).parentFile?.let { parent ->
+            RoomProfilePaths.configPath(filesDir, request).parentFile?.let { parent ->
                 authCandidates.add(File(parent, "p2wlan-daemon.diag-auth").absolutePath)
             }
         }
@@ -601,7 +601,7 @@ class P2wlanVpnService : VpnService() {
     /** A bindable local address proves the kernel actually owns the overlay VIP. */
     private fun isLocalOverlayAddressBindable(ip: String): Boolean {
         return try {
-            DatagramSocket(InetAddress.getByName(ip), 0).use { true }
+            DatagramSocket(0, InetAddress.getByName(ip)).use { true }
         } catch (_: SocketException) {
             false
         } catch (_: Throwable) {
