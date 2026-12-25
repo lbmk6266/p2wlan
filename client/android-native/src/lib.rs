@@ -852,15 +852,21 @@ mod android_bridge {
     /// interface address/route is lost, so the daemon looks connected while no
     /// application packets can enter or leave the TUN. Binding the VIP fails
     /// with `AddrNotAvailable` (EADDRNOTAVAIL) in exactly that state.
+    fn assigned_virtual_ip() -> Option<String> {
+        let guard = runtime_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().and_then(|handle| {
+            handle
+                .running
+                .load(Ordering::Acquire)
+                .then(|| handle.virtual_ip.clone())
+        })
+    }
+
     fn tunnel_address_healthy() -> bool {
-        let virtual_ip = {
-            let guard = runtime_slot()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match guard.as_ref() {
-                Some(handle) if handle.running.load(Ordering::Acquire) => handle.virtual_ip.clone(),
-                _ => return true,
-            }
+        let Some(virtual_ip) = assigned_virtual_ip() else {
+            return true;
         };
         let Ok(ip) = virtual_ip.parse::<std::net::Ipv4Addr>() else {
             return true;
@@ -1151,6 +1157,20 @@ mod android_bridge {
             1
         } else {
             0
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_p2wlan_1flutter_1client_P2wlanNative_nativeAssignedVirtualIp(
+        mut env: JNIEnv<'_>,
+        _object: JObject<'_>,
+    ) -> jstring {
+        match assigned_virtual_ip() {
+            Some(ip) => env
+                .new_string(ip)
+                .map(|value| value.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            None => std::ptr::null_mut(),
         }
     }
 

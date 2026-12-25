@@ -167,6 +167,22 @@ internal object P2wlanNative {
         }
     }
 
+    /**
+     * The overlay VIP actually registered with the control plane by the Rust
+     * daemon. Android's VpnService must configure its TUN with this exact
+     * address; otherwise application packets leave the TUN with a different
+     * source IP and are dropped as overlay spoofing.
+     */
+    fun assignedVirtualIp(): String? {
+        if (!ensureLoaded()) return null
+        return try {
+            nativeAssignedVirtualIp()?.trim()?.ifEmpty { null }
+        } catch (error: Throwable) {
+            Log.w(TAG, "无法读取 Android daemon 分配的虚拟 IP", error)
+            null
+        }
+    }
+
     fun lastError(): String? {
         if (!ensureLoaded()) return loadError
         return try {
@@ -236,6 +252,8 @@ internal object P2wlanNative {
     private external fun nativeIsReady(): Boolean
 
     private external fun nativeIsTunnelAddressHealthy(): Boolean
+
+    private external fun nativeAssignedVirtualIp(): String?
 
     private external fun nativeLastError(): String?
 

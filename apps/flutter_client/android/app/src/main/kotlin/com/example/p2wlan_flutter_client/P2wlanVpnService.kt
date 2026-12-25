@@ -128,6 +128,8 @@ class P2wlanVpnService : VpnService() {
     private var restartAttempts = 0
     private var tunnelUnhealthyStreak = 0
     private var lastTunnelRebuildAtElapsedMs = 0L
+    private var tunnelAddress: String? = null
+    private var startupHealthChecksRemaining = 0
     @Volatile
     private var explicitStop = false
     private val physicalNetworkReducer = PhysicalNetworkIdentityReducer()
@@ -270,6 +272,7 @@ class P2wlanVpnService : VpnService() {
             val overlay = parseCidr(request.optString("overlay_cidr", "10.20.0.0/16"))
             val address = validIpv4(request.optString("virtual_ip"))
                 ?: "10.20.0.1"
+            tunnelAddress = address
             val mtu = request.optInt("mtu", 1420).coerceIn(576, 65535)
 
             val builder = Builder()
@@ -321,6 +324,7 @@ class P2wlanVpnService : VpnService() {
             nativeStartedAtElapsedMs = SystemClock.elapsedRealtime()
             nativeReadyObserved = false
             tunnelUnhealthyStreak = 0
+            startupHealthChecksRemaining = 0
             serviceRunning = true
             // Capture this callback's bridge owner. A late callback from a
             // previous bridge remains stale even if the service object itself
@@ -451,6 +455,8 @@ class P2wlanVpnService : VpnService() {
                 ) {
                     if (!nativeReadyObserved && P2wlanNative.isReady()) {
                         nativeReadyObserved = true
+                        startupHealthChecksRemaining = 3
+                        ticksSinceHealthCheck = 0
                         val readyAtElapsedMs = SystemClock.elapsedRealtime()
                         mainHandler.post {
                             if (
@@ -477,9 +483,13 @@ class P2wlanVpnService : VpnService() {
                     }
                     ticksSinceHealthCheck += 1
                     if (nativeReadyObserved &&
-                        ticksSinceHealthCheck * NATIVE_MONITOR_INTERVAL_MS >=
-                        TUNNEL_HEALTH_CHECK_INTERVAL_MS
+                        (startupHealthChecksRemaining > 0 ||
+                            ticksSinceHealthCheck * NATIVE_MONITOR_INTERVAL_MS >=
+                            TUNNEL_HEALTH_CHECK_INTERVAL_MS)
                     ) {
+                        if (startupHealthChecksRemaining > 0) {
+                            startupHealthChecksRemaining -= 1
+                        }
                         ticksSinceHealthCheck = 0
                         checkTunnelAddressHealth(generation, ownerServiceIncarnation)
                     }
@@ -540,13 +550,19 @@ class P2wlanVpnService : VpnService() {
     }
 
     /**
-     * Some OEM VPN stacks keep the detached TUN fd alive after dropping the
-     * interface's local address/route. The daemon then still appears connected
-     * while no application packets can enter or leave the TUN, producing a
-     * fake "direct" connection. Detect the lost VIP and re-establish the VPN.
+     * The Android VPN local address must match the VIP the Rust daemon
+     * registered with the control plane. For personal networks the VIP is
+     * assigned during daemon startup, so a start request with an empty
+     * virtual_ip falls back to 10.20.0.1 while the daemon registers e.g.
+     * 10.20.0.5. The kernel then has no local address for the daemon VIP and
+     * application packets leave the TUN with a spoofed overlay source IP that
+     * the daemon drops. Detect both a lost local address and a VIP mismatch,
+     * adopt the assigned VIP, and re-establish the VPN.
      */
     private fun checkTunnelAddressHealth(generation: Long, ownerServiceIncarnation: Long) {
-        if (P2wlanNative.isTunnelAddressHealthy()) {
+        val assignedIp = P2wlanNative.assignedVirtualIp()
+        val addressMatches = assignedIp == null || assignedIp == tunnelAddress
+        if (P2wlanNative.isTunnelAddressHealthy() && addressMatches) {
             tunnelUnhealthyStreak = 0
             return
         }
@@ -562,8 +578,31 @@ class P2wlanVpnService : VpnService() {
             ) return@post
             val now = SystemClock.elapsedRealtime()
             if (now - lastTunnelRebuildAtElapsedMs < TUNNEL_REBUILD_COOLDOWN_MS) return@post
+            val mismatchedIp =
+                P2wlanNative.assignedVirtualIp()?.takeIf { it != tunnelAddress }
+            if (mismatchedIp != null) {
+                lastRequestJson?.let { json ->
+                    runCatching {
+                        val request = JSONObject(json)
+                        request.put("virtual_ip", mismatchedIp)
+                        lastRequestJson = request.toString()
+                    }.onFailure { error ->
+                        Log.w(TAG, "event=android_vpn_virtual_ip_sync_failed", error)
+                    }
+                }
+                Log.w(
+                    TAG,
+                    "event=android_vpn_virtual_ip_mismatch " +
+                        "tunnel_address=$tunnelAddress assigned_ip=$mismatchedIp",
+                )
+            }
             lastTunnelRebuildAtElapsedMs = now
-            rebuildVpn("tunnel_local_address_lost")
+            rebuildVpn(
+                if (mismatchedIp != null)
+                    "tunnel_virtual_ip_mismatch"
+                else
+                    "tunnel_local_address_lost",
+            )
         }
     }
 
