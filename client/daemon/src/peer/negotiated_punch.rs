@@ -212,6 +212,7 @@ impl PeerManager {
             .iter()
             .filter_map(|s| s.parse().ok())
             .filter(|endpoint| is_negotiated_source(conn.candidate_source_for_endpoint(*endpoint)))
+            .filter(|endpoint| !self.is_reserved_infrastructure_endpoint(*endpoint))
             .map(|endpoint| {
                 let cost = if conn.is_on_link_host_candidate(endpoint) {
                     1

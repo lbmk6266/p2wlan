@@ -721,3 +721,46 @@ async fn matched_ack_alone_never_promotes_direct_without_encrypted_confirmation(
         "the encrypted confirmation must bump the direct-commit sequence"
     );
 }
+
+#[tokio::test]
+async fn stun_and_observer_addresses_are_never_learned_as_peer_candidates() {
+    let mut config = test_config();
+    config.network.stun_servers = vec!["74.125.250.129:19302".to_string()];
+    config.network.udp_observers = vec!["106.12.251.31:3478".to_string()];
+    config.network.traversal.firewall_probe_addresses = vec!["223.5.5.5:53".parse().unwrap()];
+    let peers = PeerManager::new(config);
+    peers
+        .add_peer(&test_peer("peer1", "127.0.0.1:41000".parse().unwrap()))
+        .await;
+
+    let stun: SocketAddr = "74.125.250.129:19302".parse().unwrap();
+    let observer: SocketAddr = "106.12.251.31:3478".parse().unwrap();
+    let real: SocketAddr = "127.0.0.1:42009".parse().unwrap();
+    assert!(peers.is_reserved_infrastructure_endpoint(stun));
+    assert!(peers.is_reserved_infrastructure_endpoint(observer));
+    assert!(peers.is_reserved_infrastructure_endpoint("223.5.5.5:53".parse().unwrap()));
+    assert!(!peers.is_reserved_infrastructure_endpoint(real));
+
+    // A previously polluted session must also purge the reserved endpoint.
+    {
+        let mut conns = peers.connections.write().await;
+        let conn = conns.get_mut("peer1").unwrap();
+        conn.candidates.push(stun.to_string());
+        conn.endpoint = Some(stun);
+    }
+    assert!(!peers.learn_authenticated_endpoint("peer1", stun).await);
+    assert_eq!(peers.learn_endpoint_from_addr(stun).await, None);
+    {
+        let conns = peers.connections.read().await;
+        assert!(!conns["peer1"].candidates.contains(&stun.to_string()));
+        assert!(!conns["peer1"]
+            .candidate_pairs
+            .iter()
+            .any(|pair| pair.remote_endpoint == stun));
+        assert_ne!(conns["peer1"].endpoint, Some(stun));
+    }
+
+    // Genuine peer endpoints keep learning normally.
+    assert!(peers.learn_authenticated_endpoint("peer1", real).await);
+    assert_eq!(peers.connections.read().await["peer1"].endpoint, Some(real));
+}

@@ -1,4 +1,62 @@
 impl PeerManager {
+    /// STUN / UDP observer / firewall-probe addresses are local measurement
+    /// infrastructure, never remote peer candidates. Learning one as a
+    /// peer-reflexive endpoint creates a self-sustaining loop: the daemon sends
+    /// authenticated punches and encrypted direct validations to the STUN
+    /// server, which then produces more "authenticated inbound punch"
+    /// observations while real peer candidates never get probed.
+    pub(crate) fn is_reserved_infrastructure_endpoint(&self, endpoint: SocketAddr) -> bool {
+        let network = &self.config.network;
+        network
+            .stun_servers
+            .iter()
+            .chain(network.udp_observers.iter())
+            .any(|target| {
+                target
+                    .parse::<SocketAddr>()
+                    .is_ok_and(|parsed| parsed == endpoint)
+            })
+            || network
+                .traversal
+                .firewall_probe_addresses
+                .contains(&endpoint)
+    }
+
+    /// Drop any previously learned/promoted candidate that points at local
+    /// measurement infrastructure. Call this whenever a connection's candidate
+    /// state is touched so a polluted session can recover without a restart.
+    pub(crate) fn purge_reserved_infrastructure_candidates(&self, conn: &mut PeerConnection) {
+        if self.config.network.stun_servers.is_empty()
+            && self.config.network.udp_observers.is_empty()
+            && self
+                .config
+                .network
+                .traversal
+                .firewall_probe_addresses
+                .is_empty()
+        {
+            return;
+        }
+        conn.candidates.retain(|candidate| {
+            candidate
+                .parse::<SocketAddr>()
+                .is_ok_and(|parsed| !self.is_reserved_infrastructure_endpoint(parsed))
+        });
+        conn.candidate_sources.retain(|candidate, _| {
+            candidate
+                .parse::<SocketAddr>()
+                .is_ok_and(|parsed| !self.is_reserved_infrastructure_endpoint(parsed))
+        });
+        conn.candidate_pairs
+            .retain(|pair| !self.is_reserved_infrastructure_endpoint(pair.remote_endpoint));
+        if conn
+            .endpoint
+            .is_some_and(|ep| self.is_reserved_infrastructure_endpoint(ep))
+        {
+            conn.endpoint = None;
+        }
+    }
+
     /// Learn an endpoint from an authenticated Probe v2 packet.
     ///
     /// Unlike legacy endpoint learning, this may accept a peer-reflexive source
@@ -85,6 +143,12 @@ impl PeerManager {
         let Some(conn) = conns.get_mut(node_id) else {
             return false;
         };
+
+        if self.is_reserved_infrastructure_endpoint(endpoint) {
+            self.purge_reserved_infrastructure_candidates(conn);
+            return false;
+        }
+        self.purge_reserved_infrastructure_candidates(conn);
 
         if let Some(previous_endpoint) = conn.endpoint {
             let previous_endpoint_text = previous_endpoint.to_string();
@@ -190,11 +254,15 @@ impl PeerManager {
         node_id: &str,
         endpoint: SocketAddr,
     ) -> bool {
+        if self.is_reserved_infrastructure_endpoint(endpoint) {
+            return false;
+        }
         let generation = self.current_network_generation().await;
         let mut conns = self.connections.write().await;
         let Some(conn) = conns.get_mut(node_id) else {
             return false;
         };
+        self.purge_reserved_infrastructure_candidates(conn);
 
         if let Some(previous_endpoint) = conn.endpoint {
             let previous_endpoint_text = previous_endpoint.to_string();
@@ -226,10 +294,14 @@ impl PeerManager {
     /// prove that a candidate address is visible; the direct path is confirmed
     /// only after an encrypted WireGuard packet decrypts successfully.
     pub async fn learn_endpoint_from_addr(&self, endpoint: SocketAddr) -> Option<String> {
+        if self.is_reserved_infrastructure_endpoint(endpoint) {
+            return None;
+        }
         let generation = self.current_network_generation().await;
         let mut conns = self.connections.write().await;
 
         for (node_id, conn) in conns.iter_mut() {
+            self.purge_reserved_infrastructure_candidates(conn);
             let matches_candidate = conn
                 .candidates
                 .iter()
