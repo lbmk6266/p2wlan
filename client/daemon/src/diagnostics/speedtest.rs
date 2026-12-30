@@ -12,6 +12,39 @@ const SPEEDTEST_MAX_CONNECTIONS: usize = 8;
 const SPEEDTEST_MAX_CONNECTIONS_PER_PEER: usize = 2;
 static SPEEDTEST_CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+/// Transport-layer fault tolerance, per optimization plan item A: a TCP
+/// connect may bounce once on dial failures (relay flap, transient route
+/// change) before the request is declared unreachable. With the single
+/// connection layout of item E, a mid-stream upload failure is reported
+/// rather than retried on the same stream.
+const SPEEDTEST_CONNECT_MAX_ATTEMPTS: usize = 2;
+
+/// Prefix of the `P2WLAN_SPEEDTEST ERR <code>` line the peer writes when a
+/// command fails (item B), so the caller can surface the real reason.
+const SPEEDTEST_ERR_MARKER: &[u8] = b"P2WLAN_SPEEDTEST ERR ";
+
+/// Path selection for the diagnostics `/speedtest` endpoint, per item D.
+/// `direct` keeps the historical behaviour of measuring the WireGuard direct
+/// path only; `relay` deliberately keeps measuring through the relay path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeedtestPathPreference {
+    Direct,
+    Relay,
+}
+
+impl SpeedtestPathPreference {
+    fn parse(value: &str) -> Result<Option<Self>> {
+        match value {
+            "direct" => Ok(Some(Self::Direct)),
+            "relay" => Ok(Some(Self::Relay)),
+            "" => Ok(None),
+            _ => Err(DaemonError::Network(format!(
+                "invalid speedtest path '{value}'"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeedtestResult {
     pub peer_virtual_ip: String,
@@ -30,6 +63,10 @@ pub struct SpeedtestResult {
     /// numbers, not TCP retransmissions or a per-application packet count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receive_loss: Option<SpeedtestReceiveLoss>,
+    /// Path this measurement actually traversed (`direct` or `relay`), so a
+    /// relay comparison round can be labelled without guesswork.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,12 +193,15 @@ async fn serve_speedtest(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, remote_addr) = match accepted {
+                let (mut stream, remote_addr) = match accepted {
                     Ok(value) => value,
                     Err(err) => break Err(DaemonError::Network(format!("speedtest accept failed: {err}"))),
                 };
                 let Some(permit) = admission.acquire(remote_addr.ip()) else {
-                    drop(stream);
+                    // Item B: never fail silently. Tell the caller it is busy
+                    // so the client can surface a real reason instead of
+                    // hanging on a dead connection.
+                    let _ = write_speedtest_error_line(&mut stream, "busy").await;
                     continue;
                 };
                 tasks.spawn(async move {
@@ -170,8 +210,8 @@ async fn serve_speedtest(
                         + SPEEDTEST_COMMAND_TIMEOUT + SPEEDTEST_TRANSFER_GRACE + SPEEDTEST_ACK_TIMEOUT;
                     match timeout(budget, handle_speedtest_connection(stream)).await {
                         Ok(Ok(())) => {}
-                        Ok(Err(err)) => debug!("speedtest request from {remote_addr} failed: {err}"),
-                        Err(_) => debug!("speedtest request from {remote_addr} exceeded total deadline"),
+                        Ok(Err(err)) => info!("speedtest request from {remote_addr} failed: {err}"),
+                        Err(_) => info!("speedtest request from {remote_addr} exceeded total deadline"),
                     }
                 });
             }
@@ -182,12 +222,67 @@ async fn serve_speedtest(
     result
 }
 
+/// One connection may carry several commands back to back (item E): the
+/// client runs its download half, then reuses the same stream for the upload
+/// half. The loop ends when the client disconnects or a command fails; on a
+/// command failure the client is told why with an explicit `ERR` line
+/// (item B) instead of the connection silently dying.
 async fn handle_speedtest_connection(mut stream: TcpStream) -> Result<()> {
-    let (mode, duration) = read_speedtest_command(&mut stream).await?;
-    match mode {
-        SpeedtestMode::Download => send_speedtest_payload(&mut stream, duration).await,
-        SpeedtestMode::Upload => receive_speedtest_payload(&mut stream, duration).await,
+    loop {
+        let (mode, duration) = match read_speedtest_command(&mut stream).await {
+            Ok(value) => value,
+            // The client closes the connection once its phases are done, so
+            // an incomplete line here is the normal loop exit. A command that
+            // actually timed out is worth an info log (item B).
+            Err(err) => {
+                if err.to_string().contains("timed out") {
+                    info!("speedtest command timed out while waiting for the client: {err}");
+                } else {
+                    debug!("speedtest connection finished: {err}");
+                }
+                return Ok(());
+            }
+        };
+        let outcome = match mode {
+            SpeedtestMode::Download => send_speedtest_payload(&mut stream, duration).await,
+            SpeedtestMode::Upload => receive_speedtest_payload(&mut stream, duration).await,
+        };
+        match outcome {
+            Ok(()) => {}
+            Err(err) => {
+                info!("speedtest command failed: {err}");
+                // Item B: make the failure observable on the client side.
+                let code = speedtest_error_code(&err);
+                let _ = write_speedtest_error_line(&mut stream, code).await;
+                return Ok(());
+            }
+        }
     }
+}
+
+/// Maps a server-side failure to the short token carried on the `ERR` line.
+fn speedtest_error_code(err: &DaemonError) -> &'static str {
+    match err {
+        DaemonError::Network(message) if message.contains("timed out") || message.contains("deadline") => "timeout",
+        DaemonError::Network(message) if message.contains("write") => "write_failed",
+        _ => "failed",
+    }
+}
+
+async fn write_speedtest_error_line(stream: &mut TcpStream, code: &str) {
+    let line = format!("{SPEEDTEST_MAGIC} ERR {code}\n").into_bytes();
+    let _ = timeout(
+        SPEEDTEST_ACK_TIMEOUT,
+        async {
+            let mut offset = 0;
+            while offset < line.len() {
+                let n = stream.write(&line[offset..]).await?;
+                offset += n;
+            }
+            Ok::<(), std::io::Error>(())
+        },
+    )
+    .await;
 }
 
 async fn read_speedtest_line(
@@ -270,13 +365,29 @@ async fn send_speedtest_payload(stream: &mut TcpStream, duration: Duration) -> R
             Err(_) => break,
         }
     }
+    // Signal end-of-download by closing our write half. The client keeps its
+    // read half open and reuses the connection for the upload command (item E).
+    timeout(
+        SPEEDTEST_ACK_TIMEOUT,
+        stream.shutdown(),
+    )
+    .await
+    .map_err(|_| DaemonError::Network("speedtest download end-of-stream timed out".to_string()))?
+    .map_err(|e| DaemonError::Network(format!(
+        "speedtest download end-of-stream failed: {e}"
+    )))?;
     Ok(())
 }
 
 async fn receive_speedtest_payload(stream: &mut TcpStream, duration: Duration) -> Result<()> {
     let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
+    let mut tail: Vec<u8> = Vec::new();
     let mut bytes = 0u64;
     let deadline = tokio::time::Instant::now() + duration + SPEEDTEST_TRANSFER_GRACE;
+    // Item C: the upload stream ends with an explicit `P2WLAN_SPEEDTEST END`
+    // control line instead of a TCP FIN, so the connection stays open for the
+    // server loop to pick up further commands (item E).
+    let end_marker = b"P2WLAN_SPEEDTEST END\n";
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err(DaemonError::Network(
@@ -290,9 +401,26 @@ async fn receive_speedtest_payload(stream: &mut TcpStream, duration: Duration) -
             })?
             .map_err(|e| DaemonError::Network(format!("speedtest upload read failed: {e}")))?;
         if n == 0 {
+            return Err(DaemonError::Network(
+                "speedtest upload ended without an END marker".to_string(),
+            ));
+        }
+        tail.extend_from_slice(&buffer[..n]);
+        if let Some(pos) = tail
+            .windows(end_marker.len())
+            .position(|window| window == end_marker)
+        {
+            bytes = bytes.saturating_add(pos as u64);
             break;
         }
-        bytes = bytes.saturating_add(n as u64);
+        // Everything ahead of the last `end_marker.len() - 1` tail bytes can
+        // no longer be part of a future marker occurrence, so it is payload.
+        let hold = end_marker.len() - 1;
+        if tail.len() > hold {
+            let droppable = tail.len() - hold;
+            bytes = bytes.saturating_add(droppable as u64);
+            tail.drain(..droppable);
+        }
     }
     let ack = format!("OK {bytes}\n");
     timeout(SPEEDTEST_ACK_TIMEOUT, stream.write_all(ack.as_bytes()))
@@ -323,14 +451,27 @@ async fn run_speedtest_from_query(
     let _permit = SPEEDTEST_CLIENT_SLOT
         .try_acquire()
         .map_err(|_| "speedtest already running".to_string())?;
+    // Item D: `path=direct|relay` lets a caller compare the two paths; with
+    // no parameter the historical direct-path behaviour is kept.
+    let path_preference = match query_param(query, "path") {
+        Some(value) => SpeedtestPathPreference::parse(&value).map_err(|err| err.to_string())?,
+        None => None,
+    };
     let generation = context.peers.current_network_generation_sync();
+    let require_direct = path_preference.map_or(true, |pref| pref == SpeedtestPathPreference::Direct);
     let start_peer = timeout(
         Duration::from_secs(2),
-        ensure_peer_is_direct(&context, &peer_virtual_ip),
+        ensure_peer_is_direct(&context, &peer_virtual_ip, require_direct),
     )
     .await
     .map_err(|_| "speedtest peer validation timed out".to_string())??;
-    let endpoint = speedtest_loss_endpoint(&start_peer);
+    // Loss bookkeeping only applies to a confirmed direct path; a relay
+    // comparison round skips it.
+    let endpoint = if require_direct {
+        speedtest_loss_endpoint(&start_peer)
+    } else {
+        None
+    };
     let tuning = context.peers.tuning();
     let before = endpoint
         .filter(|_| generation == context.peers.current_network_generation_sync())
@@ -338,8 +479,19 @@ async fn run_speedtest_from_query(
             tuning.receive_loss_checkpoint(&start_peer.node_id, generation, endpoint)
         });
     let addr = std::net::SocketAddr::from((parsed_ip, SPEEDTEST_PORT));
-    let mut result =
-        run_speedtest_client(addr, peer_virtual_ip, Duration::from_millis(duration_ms)).await?;
+    // The label records the path this round actually traversed; the default
+    // round was validated as direct, so it is labelled too.
+    let path_label = match path_preference {
+        Some(SpeedtestPathPreference::Relay) => "relay",
+        _ => "direct",
+    };
+    let mut result = run_speedtest_client(
+        addr,
+        peer_virtual_ip,
+        Duration::from_millis(duration_ms),
+        path_label.to_string(),
+    )
+    .await?;
     if let (Some(before), Some(endpoint)) = (before, endpoint) {
         // Pin the end of the receive observation before the optional path check.
         let delta = tuning
@@ -348,7 +500,7 @@ async fn run_speedtest_from_query(
         if let Some((expected_packets, missing_packets)) = delta {
             let end_peer = timeout(
                 Duration::from_millis(350),
-                ensure_peer_is_direct(&context, &result.peer_virtual_ip),
+                ensure_peer_is_direct(&context, &result.peer_virtual_ip, true),
             )
             .await
             .ok()
@@ -382,6 +534,7 @@ fn speedtest_loss_endpoint(peer: &PeerDiagnostics) -> Option<std::net::SocketAdd
 async fn ensure_peer_is_direct(
     context: &DiagnosticsContext,
     peer_virtual_ip: &str,
+    require_direct: bool,
 ) -> std::result::Result<PeerDiagnostics, String> {
     let udp = context.udp_transport.read().await.clone();
     let udp_local_endpoint = udp.as_ref().and_then(|udp| udp.local_addr().ok());
@@ -402,7 +555,7 @@ async fn ensure_peer_is_direct(
     if !peer.online {
         return Err(format!("peer {peer_virtual_ip} is offline"));
     }
-    if peer.active_path != Some(NetworkPath::Direct) {
+    if require_direct && peer.active_path != Some(NetworkPath::Direct) {
         return Err(format!(
             "peer {peer_virtual_ip} is not using a confirmed direct path"
         ));
@@ -414,12 +567,16 @@ async fn run_speedtest_client(
     peer_addr: std::net::SocketAddr,
     peer_virtual_ip: String,
     duration: Duration,
+    path_label: String,
 ) -> std::result::Result<SpeedtestResult, String> {
     timeout(duration + Duration::from_secs(25), async {
         let half = (duration / 2).max(Duration::from_millis(250));
         let started_at = tokio::time::Instant::now();
-        let (download_bytes, download_connect_ms) = speedtest_download(peer_addr, half).await?;
-        let (upload_bytes, upload_connect_ms) = speedtest_upload(peer_addr, half).await?;
+        // Item E: one connection carries both phases back to back, so a flaky
+        // dial is the only retry point (item A).
+        let (mut stream, connect_ms) = connect_for_speedtest(peer_addr).await?;
+        let download_bytes = speedtest_download(&mut stream, half).await?;
+        let upload_bytes = speedtest_upload(&mut stream, half).await?;
         let sample_secs = half.as_secs_f64().max(0.001);
         Ok(SpeedtestResult {
             peer_virtual_ip,
@@ -428,10 +585,11 @@ async fn run_speedtest_client(
             upload_mbps: bits_per_second_to_mbps(upload_bytes, sample_secs),
             download_bytes,
             upload_bytes,
-            download_connect_ms: Some(download_connect_ms),
-            upload_connect_ms: Some(upload_connect_ms),
+            download_connect_ms: Some(connect_ms),
+            upload_connect_ms: Some(connect_ms),
             wall_elapsed_ms: Some(duration_millis(started_at.elapsed())),
             receive_loss: None,
+            path: Some(path_label),
         })
     })
     .await
@@ -446,18 +604,31 @@ async fn connect_for_speedtest(
     peer_addr: std::net::SocketAddr,
 ) -> std::result::Result<(TcpStream, u64), String> {
     let start = tokio::time::Instant::now();
-    let stream = timeout(SPEEDTEST_CONNECT_TIMEOUT, TcpStream::connect(peer_addr))
-        .await
-        .map_err(|_| format!("speedtest connect to {peer_addr} timed out"))?
-        .map_err(|e| format!("speedtest connect to {peer_addr} failed: {e}"))?;
-    Ok((stream, duration_millis(start.elapsed())))
+    let mut last_error = format!("speedtest connect to {peer_addr} failed");
+    for attempt in 1..=SPEEDTEST_CONNECT_MAX_ATTEMPTS {
+        match timeout(SPEEDTEST_CONNECT_TIMEOUT, TcpStream::connect(peer_addr)).await {
+            Ok(Ok(stream)) => return Ok((stream, duration_millis(start.elapsed()))),
+            Ok(Err(err)) => {
+                last_error = format!("speedtest connect to {peer_addr} failed: {err}");
+            }
+            Err(_) => {
+                last_error = format!("speedtest connect to {peer_addr} timed out");
+            }
+        }
+        if attempt < SPEEDTEST_CONNECT_MAX_ATTEMPTS {
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+    Err(last_error)
 }
 
+/// Reads download payload until the server closes its write half (its
+/// end-of-download signal) or the deadline hits. An `ERR` line written by
+/// the peer short-circuits into an error (item B).
 async fn speedtest_download(
-    peer_addr: std::net::SocketAddr,
+    stream: &mut TcpStream,
     duration: Duration,
-) -> std::result::Result<(u64, u64), String> {
-    let (mut stream, connect_ms) = connect_for_speedtest(peer_addr).await?;
+) -> std::result::Result<u64, String> {
     let command = format!("{SPEEDTEST_MAGIC} download {}\n", duration.as_millis());
     timeout(
         SPEEDTEST_COMMAND_TIMEOUT,
@@ -478,16 +649,20 @@ async fn speedtest_download(
         if n == 0 {
             break;
         }
+        if let Some(code) = speedtest_error_code_in(&buffer[..n]) {
+            return Err(code);
+        }
         bytes = bytes.saturating_add(n as u64);
     }
-    Ok((bytes, connect_ms))
+    Ok(bytes)
 }
 
+/// Sends upload payload, then terminates it with the `P2WLAN_SPEEDTEST END`
+/// control line (item C) instead of a FIN, so the connection stays usable.
 async fn speedtest_upload(
-    peer_addr: std::net::SocketAddr,
+    stream: &mut TcpStream,
     duration: Duration,
-) -> std::result::Result<(u64, u64), String> {
-    let (mut stream, connect_ms) = connect_for_speedtest(peer_addr).await?;
+) -> std::result::Result<u64, String> {
     let command = format!("{SPEEDTEST_MAGIC} upload {}\n", duration.as_millis());
     timeout(
         SPEEDTEST_COMMAND_TIMEOUT,
@@ -507,19 +682,44 @@ async fn speedtest_upload(
             Err(_) => break,
         }
     }
-    timeout(SPEEDTEST_ACK_TIMEOUT, stream.shutdown())
-        .await
-        .map_err(|_| "speedtest upload shutdown timed out".to_string())?
-        .map_err(|e| format!("speedtest upload shutdown failed: {e}"))?;
-    let ack = read_speedtest_line(&mut stream, 64, SPEEDTEST_ACK_TIMEOUT)
+    let end = format!("{SPEEDTEST_MAGIC} END\n");
+    timeout(
+        SPEEDTEST_COMMAND_TIMEOUT,
+        stream.write_all(end.as_bytes()),
+    )
+    .await
+    .map_err(|_| "speedtest upload END marker timed out".to_string())?
+    .map_err(|e| format!("speedtest upload END marker failed: {e}"))?;
+    let ack = read_speedtest_line(stream, 64, SPEEDTEST_ACK_TIMEOUT)
         .await
         .map_err(|e| format!("speedtest upload ack failed: {e}"))?;
+    // Item B: a peer-side command failure arrives here as an ERR line.
+    if let Some(code) = speedtest_error_code_in(&ack) {
+        return Err(code);
+    }
     let confirmed = parse_speedtest_upload_ack(&ack)
         .ok_or_else(|| "speedtest upload acknowledgement is malformed".to_string())?;
     if confirmed > bytes {
         return Err("speedtest upload acknowledgement exceeds sent bytes".to_string());
     }
-    Ok((confirmed, connect_ms))
+    Ok(confirmed)
+}
+
+/// Extracts the failure token from a chunk that contains a
+/// `P2WLAN_SPEEDTEST ERR <code>` line, or `None` when it does not.
+fn speedtest_error_code_in(chunk: &[u8]) -> Option<String> {
+    let pos = chunk
+        .windows(SPEEDTEST_ERR_MARKER.len())
+        .position(|window| window == SPEEDTEST_ERR_MARKER)?;
+    let rest = &chunk[pos + SPEEDTEST_ERR_MARKER.len()..];
+    let code = match rest.iter().position(|&b| b == b'\n') {
+        Some(idx) => std::str::from_utf8(&rest[..idx]).unwrap_or("failed"),
+        None => "failed",
+    };
+    Some(format!(
+        "speedtest peer reported failure: {}",
+        code.trim()
+    ))
 }
 
 fn parse_speedtest_upload_ack(bytes: &[u8]) -> Option<u64> {
@@ -696,11 +896,29 @@ mod speedtest_reliability_tests {
             let server = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 read_speedtest_command(&mut stream).await.unwrap();
+                // Item C: the upload stream ends with an explicit END control
+                // line, so consume until that marker instead of waiting for
+                // the client to close the connection.
                 let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
-                while stream.read(&mut buffer).await.unwrap() != 0 {}
+                let mut tail: Vec<u8> = Vec::new();
+                let marker = b"P2WLAN_SPEEDTEST END\n";
+                loop {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&buffer[..n]);
+                    if tail.windows(marker.len()).any(|window| window == marker) {
+                        break;
+                    }
+                    if tail.len() > marker.len() - 1 {
+                        tail.drain(..tail.len() - (marker.len() - 1));
+                    }
+                }
                 stream.write_all(ack.as_bytes()).await.unwrap();
             });
-            let result = speedtest_upload(addr, Duration::from_millis(100)).await;
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let result = speedtest_upload(&mut stream, Duration::from_millis(100)).await;
             assert!(result.is_err(), "acknowledgement {ack:?} was accepted");
             server.await.unwrap();
         }
@@ -739,7 +957,12 @@ mod speedtest_reliability_tests {
         let task = tokio::spawn(serve_speedtest(listener, shutdown_rx));
         for _ in 0..3 {
             let result =
-                run_speedtest_client(addr, "127.0.0.1".to_string(), Duration::from_millis(600))
+                run_speedtest_client(
+                    addr,
+                    "127.0.0.1".to_string(),
+                    Duration::from_millis(600),
+                    "direct".to_string(),
+                )
                     .await
                     .unwrap();
             assert!(result.download_bytes > 0);

@@ -156,6 +156,7 @@ class DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async {
     if (_speedTestCancellation != null) {
       throw const DiagnosticsApiException(
@@ -186,6 +187,8 @@ class DiagnosticsApi {
               queryParameters: {
                 'peer': peerVirtualIp,
                 'duration_ms': duration.inMilliseconds.toString(),
+                // Item D: explicit direct-vs-relay comparison round.
+                if (path != null && path.isNotEmpty) 'path': path,
               },
             ),
           )

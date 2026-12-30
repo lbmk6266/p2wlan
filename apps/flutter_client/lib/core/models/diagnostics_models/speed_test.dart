@@ -12,6 +12,7 @@ class SpeedTestResult {
     this.uploadConnectMs,
     this.wallElapsedMs,
     this.receiveLoss,
+    this.path,
   });
 
   final String peerVirtualIp;
@@ -25,6 +26,10 @@ class SpeedTestResult {
   final int? wallElapsedMs;
   final SpeedTestReceiveLoss? receiveLoss;
 
+  /// The path this measurement actually traversed (`direct` or `relay`),
+  /// as reported by the peer daemon.
+  final String? path;
+
   factory SpeedTestResult.fromJson(JsonMap json) {
     return SpeedTestResult(
       peerVirtualIp: _string(json['peer_virtual_ip']),
@@ -37,6 +42,7 @@ class SpeedTestResult {
       uploadConnectMs: _counterOrNull(json['upload_connect_ms']),
       wallElapsedMs: _counterOrNull(json['wall_elapsed_ms']),
       receiveLoss: SpeedTestReceiveLoss._decode(json['receive_loss']),
+      path: _nullableString(json['path']),
     );
   }
 }

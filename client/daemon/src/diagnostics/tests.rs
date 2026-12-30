@@ -185,15 +185,20 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let worker = tokio::spawn(serve_speedtest(listener, shutdown_rx));
 
-        let result =
-            run_speedtest_client(addr, "127.0.0.1".to_string(), Duration::from_millis(600))
-                .await
-                .unwrap();
+        let result = run_speedtest_client(
+            addr,
+            "127.0.0.1".to_string(),
+            Duration::from_millis(600),
+            "direct".to_string(),
+        )
+        .await
+        .unwrap();
 
         assert!(result.download_bytes > 0);
         assert!(result.upload_bytes > 0);
         assert!(result.download_mbps > 0.0);
         assert!(result.upload_mbps > 0.0);
+        assert_eq!(result.path.as_deref(), Some("direct"));
         let download_connect = result.download_connect_ms.unwrap();
         let upload_connect = result.upload_connect_ms.unwrap();
         let elapsed = result.wall_elapsed_ms.unwrap();
