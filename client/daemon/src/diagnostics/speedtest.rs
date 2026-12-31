@@ -458,7 +458,7 @@ async fn run_speedtest_from_query(
         None => None,
     };
     let generation = context.peers.current_network_generation_sync();
-    let require_direct = path_preference.map_or(true, |pref| pref == SpeedtestPathPreference::Direct);
+    let require_direct = path_preference.is_none_or(|pref| pref == SpeedtestPathPreference::Direct);
     let start_peer = timeout(
         Duration::from_secs(2),
         ensure_peer_is_direct(&context, &peer_virtual_ip, require_direct),
