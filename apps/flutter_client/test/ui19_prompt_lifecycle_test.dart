@@ -81,6 +81,7 @@ class _Ui19DiagnosticsApi implements DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async => throw UnimplementedError();
   @override
   Future<RoutesResponse> verifyRoutes(String diagnosticsUrl) async =>

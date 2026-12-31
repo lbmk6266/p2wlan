@@ -39,6 +39,7 @@ class _FakeApi extends DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async {
     final completer = speedCompleter;
     if (completer != null) return completer.future;

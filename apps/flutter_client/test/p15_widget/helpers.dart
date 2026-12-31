@@ -124,6 +124,7 @@ class _FakeDiagnosticsApi implements DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async {
     speedTestCount += 1;
     final error = speedTestError;

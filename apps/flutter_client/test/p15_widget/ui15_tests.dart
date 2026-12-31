@@ -208,6 +208,7 @@ class _Ui15PendingSpeedApi extends _FakeDiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) {
     final request = Completer<SpeedTestResult>();
     pending = request;

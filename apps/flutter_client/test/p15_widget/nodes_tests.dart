@@ -2512,6 +2512,7 @@ class _Ui06bPendingSpeedApi extends _FakeDiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) => pending.future;
 
   @override
@@ -2530,6 +2531,7 @@ class _PendingSampleSpeedApi extends _FakeDiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) => pending.future;
 }
 

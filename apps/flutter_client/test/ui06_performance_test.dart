@@ -70,6 +70,7 @@ class _Api extends DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async {
     final pending = speedCompleter;
     if (pending != null) return pending.future;

@@ -263,7 +263,11 @@ async fn handle_speedtest_connection(mut stream: TcpStream) -> Result<()> {
 /// Maps a server-side failure to the short token carried on the `ERR` line.
 fn speedtest_error_code(err: &DaemonError) -> &'static str {
     match err {
-        DaemonError::Network(message) if message.contains("timed out") || message.contains("deadline") => "timeout",
+        DaemonError::Network(message)
+            if message.contains("timed out") || message.contains("deadline") =>
+        {
+            "timeout"
+        }
         DaemonError::Network(message) if message.contains("write") => "write_failed",
         _ => "failed",
     }
@@ -271,17 +275,14 @@ fn speedtest_error_code(err: &DaemonError) -> &'static str {
 
 async fn write_speedtest_error_line(stream: &mut TcpStream, code: &str) {
     let line = format!("{SPEEDTEST_MAGIC} ERR {code}\n").into_bytes();
-    let _ = timeout(
-        SPEEDTEST_ACK_TIMEOUT,
-        async {
-            let mut offset = 0;
-            while offset < line.len() {
-                let n = stream.write(&line[offset..]).await?;
-                offset += n;
-            }
-            Ok::<(), std::io::Error>(())
-        },
-    )
+    let _ = timeout(SPEEDTEST_ACK_TIMEOUT, async {
+        let mut offset = 0;
+        while offset < line.len() {
+            let n = stream.write(&line[offset..]).await?;
+            offset += n;
+        }
+        Ok::<(), std::io::Error>(())
+    })
     .await;
 }
 
@@ -367,15 +368,14 @@ async fn send_speedtest_payload(stream: &mut TcpStream, duration: Duration) -> R
     }
     // Signal end-of-download by closing our write half. The client keeps its
     // read half open and reuses the connection for the upload command (item E).
-    timeout(
-        SPEEDTEST_ACK_TIMEOUT,
-        stream.shutdown(),
-    )
-    .await
-    .map_err(|_| DaemonError::Network("speedtest download end-of-stream timed out".to_string()))?
-    .map_err(|e| DaemonError::Network(format!(
-        "speedtest download end-of-stream failed: {e}"
-    )))?;
+    timeout(SPEEDTEST_ACK_TIMEOUT, stream.shutdown())
+        .await
+        .map_err(|_| {
+            DaemonError::Network("speedtest download end-of-stream timed out".to_string())
+        })?
+        .map_err(|e| {
+            DaemonError::Network(format!("speedtest download end-of-stream failed: {e}"))
+        })?;
     Ok(())
 }
 
@@ -638,10 +638,22 @@ async fn speedtest_download(
     .map_err(|_| "speedtest download command timed out".to_string())?
     .map_err(|e| format!("speedtest download command failed: {e}"))?;
     let deadline = tokio::time::Instant::now() + duration;
+    // Item E: the server's write window starts when it receives the command,
+    // so its end can land slightly after this client's local deadline. Any
+    // payload bytes left in the stream would otherwise be misread as the
+    // upload acknowledgement, so keep draining until the server closes its
+    // write half, bounded by SPEEDTEST_TRANSFER_GRACE past the measurement
+    // deadline.
+    let hard_deadline = deadline + SPEEDTEST_TRANSFER_GRACE;
     let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
     let mut bytes = 0u64;
-    while tokio::time::Instant::now() < deadline {
-        let n = match tokio::time::timeout_at(deadline, stream.read(&mut buffer)).await {
+    loop {
+        let read_deadline = if tokio::time::Instant::now() < deadline {
+            deadline
+        } else {
+            hard_deadline
+        };
+        let n = match tokio::time::timeout_at(read_deadline, stream.read(&mut buffer)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(format!("speedtest download read failed: {e}")),
             Err(_) => break,
@@ -683,13 +695,10 @@ async fn speedtest_upload(
         }
     }
     let end = format!("{SPEEDTEST_MAGIC} END\n");
-    timeout(
-        SPEEDTEST_COMMAND_TIMEOUT,
-        stream.write_all(end.as_bytes()),
-    )
-    .await
-    .map_err(|_| "speedtest upload END marker timed out".to_string())?
-    .map_err(|e| format!("speedtest upload END marker failed: {e}"))?;
+    timeout(SPEEDTEST_COMMAND_TIMEOUT, stream.write_all(end.as_bytes()))
+        .await
+        .map_err(|_| "speedtest upload END marker timed out".to_string())?
+        .map_err(|e| format!("speedtest upload END marker failed: {e}"))?;
     let ack = read_speedtest_line(stream, 64, SPEEDTEST_ACK_TIMEOUT)
         .await
         .map_err(|e| format!("speedtest upload ack failed: {e}"))?;
@@ -716,10 +725,7 @@ fn speedtest_error_code_in(chunk: &[u8]) -> Option<String> {
         Some(idx) => std::str::from_utf8(&rest[..idx]).unwrap_or("failed"),
         None => "failed",
     };
-    Some(format!(
-        "speedtest peer reported failure: {}",
-        code.trim()
-    ))
+    Some(format!("speedtest peer reported failure: {}", code.trim()))
 }
 
 fn parse_speedtest_upload_ack(bytes: &[u8]) -> Option<u64> {
@@ -956,15 +962,14 @@ mod speedtest_reliability_tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(serve_speedtest(listener, shutdown_rx));
         for _ in 0..3 {
-            let result =
-                run_speedtest_client(
-                    addr,
-                    "127.0.0.1".to_string(),
-                    Duration::from_millis(600),
-                    "direct".to_string(),
-                )
-                    .await
-                    .unwrap();
+            let result = run_speedtest_client(
+                addr,
+                "127.0.0.1".to_string(),
+                Duration::from_millis(600),
+                "direct".to_string(),
+            )
+            .await
+            .unwrap();
             assert!(result.download_bytes > 0);
             assert!(result.upload_bytes > 0);
         }

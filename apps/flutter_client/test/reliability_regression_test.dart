@@ -1046,6 +1046,7 @@ class _Api extends DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) {
     final request = Completer<SpeedTestResult>();
     tests.add(request);

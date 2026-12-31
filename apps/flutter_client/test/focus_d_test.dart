@@ -129,6 +129,7 @@ class _OfflineDiagnosticsApi implements DiagnosticsApi {
     String diagnosticsUrl, {
     required String peerVirtualIp,
     Duration duration = const Duration(seconds: 10),
+    String? path,
   }) async => throw const DiagnosticsApiException('offline');
   @override
   Future<EventsResponse> fetchEvents(
