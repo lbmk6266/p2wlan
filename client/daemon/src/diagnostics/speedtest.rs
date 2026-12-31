@@ -23,6 +23,12 @@ const SPEEDTEST_CONNECT_MAX_ATTEMPTS: usize = 2;
 /// command fails (item B), so the caller can surface the real reason.
 const SPEEDTEST_ERR_MARKER: &[u8] = b"P2WLAN_SPEEDTEST ERR ";
 
+/// Control line that terminates a payload phase. The upload stream ends with
+/// it (item C) and the download stream ends with it too (item E): an explicit
+/// marker keeps the connection usable for the next command, because a TCP
+/// FIN would shut both directions at once.
+const SPEEDTEST_END_MARKER: &[u8] = b"P2WLAN_SPEEDTEST END\n";
+
 /// Path selection for the diagnostics `/speedtest` endpoint, per item D.
 /// `direct` keeps the historical behaviour of measuring the WireGuard direct
 /// path only; `relay` deliberately keeps measuring through the relay path.
@@ -366,9 +372,12 @@ async fn send_speedtest_payload(stream: &mut TcpStream, duration: Duration) -> R
             Err(_) => break,
         }
     }
-    // Signal end-of-download by closing our write half. The client keeps its
-    // read half open and reuses the connection for the upload command (item E).
-    timeout(SPEEDTEST_ACK_TIMEOUT, stream.shutdown())
+    // Item E: signal end-of-download with the explicit END control line
+    // instead of a FIN. `TcpStream::shutdown` is bidirectional, so a FIN here
+    // would also tear down the read half the server needs for the client's
+    // upload command on this same connection. The client stops counting at
+    // the marker, so payload bytes cannot leak into the upload acknowledgement.
+    timeout(SPEEDTEST_ACK_TIMEOUT, stream.write_all(SPEEDTEST_END_MARKER))
         .await
         .map_err(|_| {
             DaemonError::Network("speedtest download end-of-stream timed out".to_string())
@@ -387,7 +396,7 @@ async fn receive_speedtest_payload(stream: &mut TcpStream, duration: Duration) -
     // Item C: the upload stream ends with an explicit `P2WLAN_SPEEDTEST END`
     // control line instead of a TCP FIN, so the connection stays open for the
     // server loop to pick up further commands (item E).
-    let end_marker = b"P2WLAN_SPEEDTEST END\n";
+    let end_marker = SPEEDTEST_END_MARKER;
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err(DaemonError::Network(
@@ -622,9 +631,11 @@ async fn connect_for_speedtest(
     Err(last_error)
 }
 
-/// Reads download payload until the server closes its write half (its
-/// end-of-download signal) or the deadline hits. An `ERR` line written by
-/// the peer short-circuits into an error (item B).
+/// Reads download payload until the server's explicit END control line
+/// (item E) or the deadline hits. Only the bytes before the marker count, so
+/// trailing window bytes cannot be misread as the upload acknowledgement. An
+/// `ERR` line written by the peer short-circuits into an error (item B); a
+/// connection that ends without the marker is reported, not silently trusted.
 async fn speedtest_download(
     stream: &mut TcpStream,
     duration: Duration,
@@ -639,13 +650,12 @@ async fn speedtest_download(
     .map_err(|e| format!("speedtest download command failed: {e}"))?;
     let deadline = tokio::time::Instant::now() + duration;
     // Item E: the server's write window starts when it receives the command,
-    // so its end can land slightly after this client's local deadline. Any
-    // payload bytes left in the stream would otherwise be misread as the
-    // upload acknowledgement, so keep draining until the server closes its
-    // write half, bounded by SPEEDTEST_TRANSFER_GRACE past the measurement
-    // deadline.
+    // so its END marker can land slightly after this client's local deadline.
+    // Keep reading past the deadline until the marker arrives, bounded by
+    // SPEEDTEST_TRANSFER_GRACE, and count only the bytes before the marker.
     let hard_deadline = deadline + SPEEDTEST_TRANSFER_GRACE;
     let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
+    let mut tail: Vec<u8> = Vec::new();
     let mut bytes = 0u64;
     loop {
         let read_deadline = if tokio::time::Instant::now() < deadline {
@@ -656,15 +666,36 @@ async fn speedtest_download(
         let n = match tokio::time::timeout_at(read_deadline, stream.read(&mut buffer)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(format!("speedtest download read failed: {e}")),
-            Err(_) => break,
+            Err(_) => {
+                return Err(
+                    "speedtest download timed out without an end marker".to_string()
+                )
+            }
         };
         if n == 0 {
-            break;
+            return Err(
+                "speedtest download ended without an end marker".to_string()
+            );
         }
         if let Some(code) = speedtest_error_code_in(&buffer[..n]) {
             return Err(code);
         }
-        bytes = bytes.saturating_add(n as u64);
+        tail.extend_from_slice(&buffer[..n]);
+        if let Some(pos) = tail
+            .windows(SPEEDTEST_END_MARKER.len())
+            .position(|window| window == SPEEDTEST_END_MARKER)
+        {
+            bytes = bytes.saturating_add(pos as u64);
+            break;
+        }
+        // Everything ahead of the last `marker.len() - 1` tail bytes can no
+        // longer be part of a future marker occurrence, so it is payload.
+        let hold = SPEEDTEST_END_MARKER.len() - 1;
+        if tail.len() > hold {
+            let droppable = tail.len() - hold;
+            bytes = bytes.saturating_add(droppable as u64);
+            tail.drain(..droppable);
+        }
     }
     Ok(bytes)
 }
@@ -694,8 +725,7 @@ async fn speedtest_upload(
             Err(_) => break,
         }
     }
-    let end = format!("{SPEEDTEST_MAGIC} END\n");
-    timeout(SPEEDTEST_COMMAND_TIMEOUT, stream.write_all(end.as_bytes()))
+    timeout(SPEEDTEST_COMMAND_TIMEOUT, stream.write_all(SPEEDTEST_END_MARKER))
         .await
         .map_err(|_| "speedtest upload END marker timed out".to_string())?
         .map_err(|e| format!("speedtest upload END marker failed: {e}"))?;
@@ -837,19 +867,47 @@ mod speedtest_reliability_tests {
     }
 
     #[tokio::test]
-    async fn stalled_download_write_stops_at_the_sample_deadline() {
+    async fn download_write_stops_at_the_sample_deadline_and_marks_end() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap())
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
-        timeout(
+        // Drain the payload concurrently so the end-of-download marker can
+        // always be delivered; the write loop must still stop at the sample
+        // deadline instead of running for the full window (item E).
+        let drain = tokio::spawn(async move {
+            let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
+            let mut tail: Vec<u8> = Vec::new();
+            loop {
+                let n = client.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    return false;
+                }
+                tail.extend_from_slice(&buffer[..n]);
+                if tail
+                    .windows(SPEEDTEST_END_MARKER.len())
+                    .any(|window| window == SPEEDTEST_END_MARKER)
+                {
+                    return true;
+                }
+                let hold = SPEEDTEST_END_MARKER.len() - 1;
+                if tail.len() > hold {
+                    tail.drain(..tail.len() - hold);
+                }
+            }
+        });
+        let outcome = timeout(
             Duration::from_secs(2),
             send_speedtest_payload(&mut server, Duration::from_millis(100)),
         )
         .await
-        .unwrap()
-        .unwrap();
+        .expect("download write did not finish within its budget");
+        assert!(outcome.is_ok(), "download write failed: {outcome:?}");
+        assert!(
+            drain.await.expect("marker drain task panicked"),
+            "end-of-download marker was not delivered"
+        );
     }
 
     #[tokio::test]
@@ -907,7 +965,7 @@ mod speedtest_reliability_tests {
                 // the client to close the connection.
                 let mut buffer = vec![0u8; SPEEDTEST_BUFFER_SIZE];
                 let mut tail: Vec<u8> = Vec::new();
-                let marker = b"P2WLAN_SPEEDTEST END\n";
+                let marker = SPEEDTEST_END_MARKER;
                 loop {
                     let n = stream.read(&mut buffer).await.unwrap();
                     if n == 0 {
